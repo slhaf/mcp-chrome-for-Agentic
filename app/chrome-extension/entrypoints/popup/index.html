@@ -5,22 +5,77 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Agentic Browser</title>
   </head>
-  <body class="popup">
+  <body>
     <header class="popup-header">
       <img class="brand-icon" src="/icon/32.png" width="32" height="32" alt="" />
-      <div>
-        <h1>Agentic Browser</h1>
-        <p id="browser-name" class="browser-name" hidden></p>
-      </div>
-    </header>
-    <main class="popup-main">
+      <h1>Agentic Browser</h1>
       <div id="browser-status" class="status" role="status"></div>
-      <ul id="connections" class="popup-connections" aria-label="Agentic connections" hidden></ul>
-      <p id="empty" class="muted" data-i18n="emptyPopup" hidden></p>
+    </header>
+    <main>
+      <form id="settings-form">
+        <div class="settings-fields">
+          <label class="field">
+            <span data-i18n="browserName"></span>
+            <input
+              id="browser-name"
+              name="browserName"
+              aria-describedby="browser-name-hint"
+              autocomplete="off"
+              required
+            />
+          </label>
+          <p id="browser-name-hint" class="field-hint" data-i18n="browserNameHint"></p>
+          <section class="connections" aria-labelledby="connections-heading">
+            <div class="section-heading">
+              <h2 id="connections-heading" data-i18n="connections"></h2>
+              <button
+                id="add-connection"
+                type="button"
+                class="secondary"
+                data-i18n="addConnection"
+                disabled
+              ></button>
+            </div>
+            <div id="connections"></div>
+            <p id="empty-connections" class="field-hint" data-i18n="emptyConnections" hidden></p>
+          </section>
+        </div>
+        <footer class="settings-footer">
+          <p id="save-status" role="status"></p>
+          <button id="save" type="submit" class="primary" data-i18n="save" disabled></button>
+        </footer>
+      </form>
     </main>
-    <footer class="popup-footer">
-      <button id="open-settings" type="button" class="primary" data-i18n="openSettings"></button>
-    </footer>
+    <template id="connection-template">
+      <fieldset class="connection">
+        <legend class="visually-hidden" data-i18n="connection"></legend>
+        <div class="connection-top">
+          <div class="connection-status">
+            <span class="status" data-agent-status></span>
+            <span class="agent-id" data-agent-id hidden></span>
+          </div>
+          <button type="button" class="link-button" data-remove data-i18n="remove"></button>
+        </div>
+        <div class="connection-fields">
+          <label class="field">
+            <span data-i18n="endpoint"></span>
+            <input
+              type="url"
+              data-url
+              placeholder="ws://127.0.0.1:39421"
+              autocomplete="off"
+              spellcheck="false"
+              required
+            />
+          </label>
+          <label class="field">
+            <span data-i18n="pairingToken"></span>
+            <input type="password" data-token autocomplete="off" spellcheck="false" required />
+          </label>
+        </div>
+        <p class="connection-error" data-agent-error role="status" hidden></p>
+      </fieldset>
+    </template>
     <script type="module" src="./main.ts"></script>
   </body>
 </html>

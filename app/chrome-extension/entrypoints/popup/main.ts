@@ -7,75 +7,157 @@ import {
   overallState,
   message,
   showStatus,
+  type Endpoint,
   type BrowserSettings,
   type BrowserStatus,
 } from '../../agentic/browser-settings';
 
 localize();
-const browserName = document.querySelector<HTMLElement>('#browser-name')!;
+const form = document.querySelector<HTMLFormElement>('#settings-form')!;
+const browserName = document.querySelector<HTMLInputElement>('#browser-name')!;
 const browserStatus = document.querySelector<HTMLElement>('#browser-status')!;
-const connectionList = document.querySelector<HTMLUListElement>('#connections')!;
-const empty = document.querySelector<HTMLElement>('#empty')!;
-connectionList.setAttribute('aria-label', message('connections'));
+const connections = document.querySelector<HTMLElement>('#connections')!;
+const empty = document.querySelector<HTMLElement>('#empty-connections')!;
+const template = document.querySelector<HTMLTemplateElement>('#connection-template')!;
+const addButton = document.querySelector<HTMLButtonElement>('#add-connection')!;
+const save = document.querySelector<HTMLButtonElement>('#save')!;
+const saveStatus = document.querySelector<HTMLElement>('#save-status')!;
+let status: BrowserStatus | undefined;
 
-async function render() {
+function connectionRows() {
+  return Array.from(connections.querySelectorAll<HTMLFieldSetElement>('.connection'));
+}
+
+function renderStatus() {
+  const rows = connectionRows();
+  empty.hidden = rows.length !== 0;
+  for (const row of rows) {
+    const agent = status?.agents[row.dataset.pairingId!];
+    const state = agent?.state ?? 'offline';
+    showStatus(row.querySelector('[data-agent-status]')!, state);
+    const agentId = row.querySelector<HTMLElement>('[data-agent-id]')!;
+    agentId.textContent = agent?.agentId ?? '';
+    agentId.hidden = !agent?.agentId;
+    const error = row.querySelector<HTMLElement>('[data-agent-error]')!;
+    error.textContent = agent?.error ?? '';
+    error.hidden = !agent?.error;
+  }
+  showStatus(
+    browserStatus,
+    overallState(
+      status,
+      rows.map((row) => row.dataset.pairingId!),
+    ),
+  );
+}
+
+function addConnection(pairing: Endpoint, focus = false) {
+  const row = template.content.firstElementChild!.cloneNode(true) as HTMLFieldSetElement;
+  localize(row);
+  row.dataset.pairingId = pairing.id;
+  const url = row.querySelector<HTMLInputElement>('[data-url]')!;
+  const token = row.querySelector<HTMLInputElement>('[data-token]')!;
+  url.value = pairing.url;
+  token.value = pairing.token;
+  row.querySelector('[data-remove]')!.addEventListener('click', () => {
+    const adjacent = row.nextElementSibling ?? row.previousElementSibling;
+    row.remove();
+    renderStatus();
+    (adjacent?.querySelector<HTMLInputElement>('[data-url]') ?? addButton).focus();
+    saveStatus.textContent = '';
+  });
+  connections.append(row);
+  if (focus) url.focus();
+}
+
+function validate(input: HTMLInputElement): boolean {
+  let issue = '';
+  if (!input.value.trim()) {
+    issue =
+      input === browserName
+        ? 'browserNameRequired'
+        : input.hasAttribute('data-token')
+          ? 'tokenRequired'
+          : 'endpointRequired';
+  } else if (input.hasAttribute('data-url')) {
+    try {
+      const endpoint = new URL(input.value.trim());
+      if (
+        !['ws:', 'wss:'].includes(endpoint.protocol) ||
+        endpoint.username ||
+        endpoint.password ||
+        endpoint.href.includes('#')
+      ) {
+        issue = 'endpointInvalid';
+      }
+    } catch {
+      issue = 'endpointInvalid';
+    }
+  }
+  input.setCustomValidity(issue ? message(issue) : '');
+  return !issue;
+}
+
+async function initialize() {
   const [local, session] = await Promise.all([
     chrome.storage.local.get(SETTINGS_KEY),
     chrome.storage.session.get(STATUS_KEY),
   ]);
   const settings = local[SETTINGS_KEY] as BrowserSettings | undefined;
-  const status = session[STATUS_KEY] as BrowserStatus | undefined;
-  const name = settings?.browserName ?? defaultBrowserName;
-  browserName.textContent = name;
-  browserName.hidden = name === defaultBrowserName;
-
-  const agents = settings?.agents ?? [];
-  showStatus(
-    browserStatus,
-    overallState(
-      status,
-      agents.map(({ id }) => id),
-    ),
-  );
-
-  connectionList.replaceChildren(
-    ...agents.map(({ id, url }) => {
-      const row = document.createElement('li');
-      const identity = document.createElement('div');
-      const agent = status?.agents[id];
-      const name = document.createElement('span');
-      name.className = 'connection-name';
-      name.textContent = agent?.agentId || url;
-      identity.append(name);
-      if (agent?.agentId) {
-        const endpoint = document.createElement('span');
-        endpoint.className = 'connection-endpoint';
-        endpoint.textContent = url;
-        identity.append(endpoint);
-      }
-      const connectionStatus = document.createElement('span');
-      connectionStatus.className = 'status';
-      showStatus(connectionStatus, agent?.state ?? 'offline');
-      row.append(identity, connectionStatus);
-      return row;
-    }),
-  );
-  connectionList.hidden = agents.length === 0;
-  empty.hidden = agents.length !== 0;
-}
-
-function refresh() {
-  void render().catch(() => {
-    showStatus(browserStatus, 'offline');
-    empty.textContent = message('loadError');
-    empty.hidden = false;
+  status = session[STATUS_KEY] as BrowserStatus | undefined;
+  browserName.value = settings?.browserName ?? defaultBrowserName;
+  for (const pairing of settings?.agents ?? []) addConnection(pairing);
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'session' || !changes[STATUS_KEY]) return;
+    status = changes[STATUS_KEY].newValue as BrowserStatus | undefined;
+    renderStatus();
   });
+  renderStatus();
+  addButton.disabled = false;
+  save.disabled = false;
 }
 
-chrome.storage.onChanged.addListener((changes) => {
-  if (changes[SETTINGS_KEY] || changes[STATUS_KEY]) refresh();
+addButton.addEventListener('click', () => {
+  addConnection({ id: crypto.randomUUID(), url: '', token: '' }, true);
+  renderStatus();
+  saveStatus.textContent = '';
 });
-document.querySelector('#open-settings')!.addEventListener('click', () => {
-  void chrome.runtime.openOptionsPage();
+form.addEventListener('input', (event) => {
+  if (event.target instanceof HTMLInputElement) event.target.setCustomValidity('');
+  saveStatus.textContent = '';
 });
-refresh();
+form.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (save.disabled || !validate(browserName)) {
+    browserName.reportValidity();
+    return;
+  }
+  const agents: Endpoint[] = [];
+  for (const row of connectionRows()) {
+    const url = row.querySelector<HTMLInputElement>('[data-url]')!;
+    const token = row.querySelector<HTMLInputElement>('[data-token]')!;
+    if (!validate(url) || !validate(token)) {
+      form.reportValidity();
+      return;
+    }
+    agents.push({ id: row.dataset.pairingId!, url: url.value.trim(), token: token.value.trim() });
+  }
+  save.disabled = true;
+  saveStatus.textContent = '';
+  try {
+    const current = (await chrome.storage.local.get(SETTINGS_KEY))[SETTINGS_KEY] as
+      | BrowserSettings
+      | undefined;
+    const settings: BrowserSettings = { ...current, browserName: browserName.value.trim(), agents };
+    await chrome.storage.local.set({ [SETTINGS_KEY]: settings });
+    saveStatus.textContent = message('saved');
+  } catch {
+    saveStatus.textContent = message('saveError');
+  } finally {
+    save.disabled = false;
+  }
+});
+
+void initialize().catch(() => {
+  saveStatus.textContent = message('loadError');
+});

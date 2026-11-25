@@ -18,7 +18,7 @@ pnpm build
 ## 配对
 
 1. 在 Agentic 中启用 `browser` 工具集并设置 `browser.pairingToken`。需要生成令牌时，可以运行 `openssl rand -hex 32`。
-2. 在 **Agentic Browser → 打开设置**中填写浏览器名称，添加 Agentic 地址和对应令牌。同机默认使用 `ws://127.0.0.1:39421`。跨主机连接时配置 TLS，并填写对应的 `wss://` 地址。
+2. 点击 Chrome 工具栏中的 **Agentic Browser**，在弹窗内填写浏览器名称，添加 Agentic 地址和对应令牌。同机默认使用 `ws://127.0.0.1:39421`。跨主机连接时配置 TLS，并填写对应的 `wss://` 地址。
 3. 保存后，确认扩展显示**已连接**。在 Agentic 中调用 `browser.list` 获取 `browserId`，再将其传给 `browser.acquire`。`browser.manual` 提供 REPL 支持的 API 和示例。
 
 每个 Agentic 实例对应一条连接。工具栏弹窗显示各实例的连接状态和浏览器的租约状态。配对信息保存在浏览器配置中，浏览器重新打开后扩展会自动重连。关闭浏览器或持有租约的连接断开时，当前执行会话结束。

@@ -18,7 +18,7 @@ In `chrome://extensions`, turn on **Developer mode**, select **Load unpacked**, 
 ## Pair with Agentic
 
 1. Enable the `browser` toolset in Agentic and set `browser.pairingToken`. If you need a token, generate one with `openssl rand -hex 32`.
-2. Open **Agentic Browser → Open settings**, give the browser a name, and add the Agentic address and matching token. The default address on the same machine is `ws://127.0.0.1:39421`. For a connection across machines, set up TLS and enter its `wss://` address.
+2. Open **Agentic Browser** in the Chrome toolbar, give the browser a name, and add the Agentic address and matching token. The default address on the same machine is `ws://127.0.0.1:39421`. For a connection across machines, set up TLS and enter its `wss://` address.
 3. Save and check that the extension shows the connection as **Online**. Run `browser.list` in Agentic to get the `browserId`, then pass that ID to `browser.acquire`. Read `browser.manual` for the supported REPL API and examples.
 
 Add a separate connection for each Agentic instance. The popup shows the connection state of each instance and whether the browser has an active lease. Pairing settings persist in the profile, and the extension reconnects when the browser is reopened. Closing the browser or losing the lease owner's connection ends the active session.

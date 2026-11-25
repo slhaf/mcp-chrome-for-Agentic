@@ -5,9 +5,6 @@
   "extensionDescription": {
     "message": "Connect this Chrome profile to your Agentic instances."
   },
-  "browserProfile": {
-    "message": "Browser profile"
-  },
   "browserName": {
     "message": "Browser name"
   },
@@ -20,17 +17,8 @@
   "connection": {
     "message": "Agentic connection"
   },
-  "connectionHint": {
-    "message": "Add the WebSocket address and pairing token for each Agentic instance."
-  },
   "emptyConnections": {
     "message": "No connections yet."
-  },
-  "emptyPopup": {
-    "message": "Add an Agentic connection in settings."
-  },
-  "openSettings": {
-    "message": "Open settings"
   },
   "addConnection": {
     "message": "Add connection"

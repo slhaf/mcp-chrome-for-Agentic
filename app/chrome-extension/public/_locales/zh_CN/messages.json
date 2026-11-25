@@ -5,9 +5,6 @@
   "extensionDescription": {
     "message": "将此 Chrome 配置连接到你的 Agentic 实例。"
   },
-  "browserProfile": {
-    "message": "浏览器配置"
-  },
   "browserName": {
     "message": "浏览器名称"
   },
@@ -20,17 +17,8 @@
   "connection": {
     "message": "Agentic 连接"
   },
-  "connectionHint": {
-    "message": "填写每个 Agentic 实例的 WebSocket 地址和配对令牌。"
-  },
   "emptyConnections": {
     "message": "暂无连接。"
-  },
-  "emptyPopup": {
-    "message": "可在设置中添加 Agentic 连接。"
-  },
-  "openSettings": {
-    "message": "打开设置"
   },
   "addConnection": {
     "message": "添加连接"
