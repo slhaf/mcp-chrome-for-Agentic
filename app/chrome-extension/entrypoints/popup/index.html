@@ -3,11 +3,24 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Default Popup Title</title>
-    <meta name="manifest.type" content="browser_action" />
+    <title>Agentic Browser</title>
   </head>
-  <body>
-    <div id="app"></div>
+  <body class="popup">
+    <header class="popup-header">
+      <img class="brand-icon" src="/icon/32.png" width="32" height="32" alt="" />
+      <div>
+        <h1>Agentic Browser</h1>
+        <p id="browser-name" class="browser-name" hidden></p>
+      </div>
+    </header>
+    <main class="popup-main">
+      <div id="browser-status" class="status" role="status"></div>
+      <ul id="connections" class="popup-connections" aria-label="Agentic connections" hidden></ul>
+      <p id="empty" class="muted" data-i18n="emptyPopup" hidden></p>
+    </main>
+    <footer class="popup-footer">
+      <button id="open-settings" type="button" class="primary" data-i18n="openSettings"></button>
+    </footer>
     <script type="module" src="./main.ts"></script>
   </body>
 </html>

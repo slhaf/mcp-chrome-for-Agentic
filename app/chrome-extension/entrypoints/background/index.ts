@@ -1,87 +1,93 @@
-import { initNativeHostListener } from './native-host';
+import { defineBackground } from 'wxt/utils/define-background';
+import { AgentConnection } from '../../agentic/connection';
+import { BrowserLease } from '../../agentic/lease';
 import {
-  initSemanticSimilarityListener,
-  initializeSemanticEngineIfCached,
-} from './semantic-similarity';
-import { initStorageManagerListener } from './storage-manager';
-import { cleanupModelCache } from '@/utils/semantic-similarity-engine';
-import { initRecordReplayListeners } from './record-replay';
-import { initElementMarkerListeners } from './element-marker';
-import { initWebEditorListeners } from './web-editor';
-import { initQuickPanelAgentHandler } from './quick-panel/agent-handler';
-import { initQuickPanelCommands } from './quick-panel/commands';
-import { initQuickPanelTabsHandler } from './quick-panel/tabs-handler';
+  SETTINGS_KEY,
+  STATUS_KEY,
+  type BrowserMessage,
+  type BrowserSettings,
+} from '../../agentic/protocol';
 
-// Record-Replay V3 (feature flag)
-import { bootstrapV3 } from './record-replay-v3/bootstrap';
+const KEEP_CONNECTED = 'agentic-browser-connect';
 
-/**
- * Feature flag for RR-V3
- * Set to true to enable the new Record-Replay V3 engine
- */
-const ENABLE_RR_V3 = true;
-
-/**
- * Background script entry point
- * Initializes all background services and listeners
- */
 export default defineBackground(() => {
-  // Open welcome page on first install
-  chrome.runtime.onInstalled.addListener((details) => {
-    if (details.reason === 'install') {
-      // Open the welcome/onboarding page for new installations
-      chrome.tabs.create({
-        url: chrome.runtime.getURL('/welcome.html'),
-      });
-    }
+  const connections = new Map<string, AgentConnection>();
+  const updateStatus = () => {
+    const agents = Object.fromEntries(
+      Array.from(connections, ([id, connection]) => [id, connection.status]),
+    );
+    void chrome.storage.session.set({ [STATUS_KEY]: { busy: lease.busy, agents } });
+  };
+  const lease = new BrowserLease(() => {
+    for (const connection of connections.values()) connection.publishBusy();
+    updateStatus();
   });
 
-  // Initialize core services
-  initNativeHostListener();
-  initSemanticSimilarityListener();
-  initStorageManagerListener();
-  // Record & Replay V1/V2 listeners
-  initRecordReplayListeners();
-
-  // Record & Replay V3 (new engine)
-  if (ENABLE_RR_V3) {
-    bootstrapV3()
-      .then((runtime) => {
-        console.log(`[RR-V3] Bootstrap complete, ownerId: ${runtime.ownerId}`);
-      })
-      .catch((error) => {
-        console.error('[RR-V3] Bootstrap failed:', error);
-      });
-  }
-
-  // Element marker: context menu + CRUD listeners
-  initElementMarkerListeners();
-  // Web editor: toggle edit-mode overlay
-  initWebEditorListeners();
-  // Quick Panel: send messages to AgentChat via background-stream bridge
-  initQuickPanelAgentHandler();
-  // Quick Panel: tabs search bridge for content script UI
-  initQuickPanelTabsHandler();
-  // Quick Panel: keyboard shortcut handler
-  initQuickPanelCommands();
-
-  // Conditionally initialize semantic similarity engine if model cache exists
-  initializeSemanticEngineIfCached()
-    .then((initialized) => {
-      if (initialized) {
-        console.log('Background: Semantic similarity engine initialized from cache');
-      } else {
-        console.log(
-          'Background: Semantic similarity engine initialization skipped (no cache found)',
-        );
-      }
-    })
-    .catch((error) => {
-      console.warn('Background: Failed to conditionally initialize semantic engine:', error);
-    });
-
-  // Initial cleanup on startup
-  cleanupModelCache().catch((error) => {
-    console.warn('Background: Initial cache cleanup failed:', error);
+  chrome.runtime.onMessage.addListener((message: BrowserMessage, sender, sendResponse) => {
+    if (message?.to !== 'agentic-background') return;
+    void lease.receive(message, sender).then(sendResponse);
+    return true;
   });
+
+  const initialized = lease.init();
+  let refresh = initialized;
+  const refreshConnections = () => {
+    refresh = refresh
+      .catch((error: unknown) => console.error(error))
+      .then(async () => {
+        const stored = await chrome.storage.local.get(SETTINGS_KEY);
+        const settings: BrowserSettings = stored[SETTINGS_KEY] ?? {
+          browserName: 'Agentic Browser',
+          agents: [],
+        };
+        const browserId = settings.browserId || crypto.randomUUID();
+        if (!settings.browserId)
+          await chrome.storage.local.set({ [SETTINGS_KEY]: { ...settings, browserId } });
+        for (const [id, connection] of connections) {
+          const endpoint = settings.agents.find((item) => item.id === id);
+          if (
+            !endpoint ||
+            endpoint.url !== connection.endpoint.url ||
+            endpoint.token !== connection.endpoint.token ||
+            settings.browserName !== connection.browser.browserName ||
+            browserId !== connection.browser.browserId
+          ) {
+            connection.close();
+            connections.delete(id);
+          }
+        }
+        for (const endpoint of settings.agents) {
+          let connection = connections.get(endpoint.id);
+          if (!connection) {
+            connection = new AgentConnection(
+              endpoint,
+              { browserId, browserName: settings.browserName },
+              lease,
+              updateStatus,
+            );
+            connections.set(endpoint.id, connection);
+          }
+          connection.open();
+        }
+        if (settings.agents.length > 0) {
+          if (!(await chrome.alarms.get(KEEP_CONNECTED))) {
+            await chrome.alarms.create(KEEP_CONNECTED, { periodInMinutes: 1 });
+          }
+        } else {
+          await chrome.alarms.clear(KEEP_CONNECTED);
+        }
+        lease.checkIdle();
+        updateStatus();
+      });
+    void refresh.catch((error: unknown) => console.error(error));
+  };
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && SETTINGS_KEY in changes) refreshConnections();
+  });
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (alarm.name === KEEP_CONNECTED) refreshConnections();
+  });
+  chrome.runtime.onStartup.addListener(refreshConnections);
+  refreshConnections();
 });
