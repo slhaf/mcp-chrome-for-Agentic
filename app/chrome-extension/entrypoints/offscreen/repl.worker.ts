@@ -14,6 +14,7 @@ import {
 } from '../../agentic/protocol';
 
 import sdk from '../../agentic/sdk/browser.js?raw';
+import inputSdk from '../../agentic/sdk/input.js?raw';
 
 // QuickJS global async scripts support top-level await and retain global lexical bindings.
 const JS_EVAL_FLAG_ASYNC = 1 << 7;
@@ -107,6 +108,7 @@ async function initialize() {
   });
   const factory = context.unwrapResult(context.evalCode(sdk));
   const browserId = context.newString(self.name);
+  const modules = [inputSdk].map(source => context.unwrapResult(context.evalCode(source)));
   const controller = context.unwrapResult(
     context.callFunction(
       factory,
@@ -116,11 +118,13 @@ async function initialize() {
       fromBase64,
       outputBytes,
       browserId,
+      ...modules,
     ),
   );
   const settle = context.getProp(controller, 'settle');
   const clear = context.getProp(controller, 'clear');
   controller.dispose();
+  for (const module of modules) module.dispose();
   browserId.dispose();
   factory.dispose();
   callBrowser.dispose();

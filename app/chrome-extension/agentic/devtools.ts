@@ -23,14 +23,20 @@ export function waitForSignal<T>(result: Promise<T>, signal: AbortSignal): Promi
   });
 }
 
-function send<T>(target: Target, method: string, params: object, signal: AbortSignal): Promise<T> {
+export function send<T>(
+  target: Target,
+  method: string,
+  params: object,
+  signal: AbortSignal,
+): Promise<T> {
   signal.throwIfAborted();
   return waitForSignal(chrome.debugger.sendCommand(target, method, params) as Promise<T>, signal);
 }
 
-class DebuggerTab {
+export class DebuggerTab {
   readonly target: { tabId: number };
   readonly ready: Promise<void>;
+  private readonly frameTargets = new Map<string, Target>();
   private readonly attachment: Promise<void>;
   private readonly lifetime = new AbortController();
   private readonly dialogListeners = new Set<(dialog: JsDialog) => void>();
@@ -137,13 +143,16 @@ class DebuggerTab {
     } else if (method === 'Target.detachedFromTarget') {
       const { sessionId } = params as { sessionId: string };
       this.contexts.delete(sessionId);
+      this.frameTargets.delete(sessionId);
     } else if (method === 'Target.attachedToTarget') {
       const { sessionId, targetInfo } = params as {
         sessionId: string;
-        targetInfo: { type: string };
+        targetInfo: { type: string; targetId: string };
       };
       if (targetInfo.type !== 'iframe') return;
-      const task = this.enableRuntime({ tabId: this.target.tabId, sessionId })
+      const childTarget = { tabId: this.target.tabId, sessionId };
+      this.frameTargets.set(sessionId, childTarget);
+      const task = this.enableRuntime(childTarget)
         .catch(() => {
           this.childSessionsUnavailable = true;
         })
@@ -283,10 +292,25 @@ class DebuggerTab {
     );
   }
 
-  async consoleLogs(options: ConsoleLogOptions, signal: AbortSignal) {
+  mainContext(target: Target, frameId: string): string | undefined {
+    const contexts = this.contexts.get(target.sessionId ?? '');
+    return (
+      contexts &&
+      [...contexts.values()].find(
+        (context) => context.auxData?.isDefault && context.auxData.frameId === frameId,
+      )?.uniqueId
+    );
+  }
+
+  async attachedTargets(signal: AbortSignal): Promise<Target[]> {
     await waitForSignal(this.runtime, signal);
     while (this.pendingChildren.size)
       await waitForSignal(Promise.all([...this.pendingChildren]), signal);
+    return [this.target, ...this.frameTargets.values()];
+  }
+
+  async consoleLogs(options: ConsoleLogOptions, signal: AbortSignal) {
+    await this.attachedTargets(signal);
     return this.logs.read(options);
   }
 }

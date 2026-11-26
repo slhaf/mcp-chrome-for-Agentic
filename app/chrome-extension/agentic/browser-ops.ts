@@ -1,4 +1,5 @@
 import { captureTab, clickAt, evaluateDocument, scrollAt, type BrowserDevTools } from './devtools';
+import { runInput } from './input';
 import type { LeaseTabs } from './lease-tabs';
 import {
   BrowserError,
@@ -266,6 +267,10 @@ export async function runBrowserCall(
 ): Promise<unknown> {
   if ('tabId' in call) tabs.require(call.tabId);
   switch (call.op) {
+    case 'input':
+      if (['click', 'press', 'secondary'].includes(call.action))
+        return tabs.trackTargets(call.tabId, () => runInput(call, devtools, signal));
+      return runInput(call, devtools, signal);
     case 'tabs.list':
       return tabs.list();
     case 'tabs.selected':

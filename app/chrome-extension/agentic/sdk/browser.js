@@ -1,4 +1,4 @@
-(send, emit, fromBase64, outputBytes, browserId) => {
+(send, emit, fromBase64, outputBytes, browserId, makeInput) => {
   const calls = new Map();
   const stringify = JSON.stringify;
   const parse = JSON.parse;
@@ -178,9 +178,20 @@
     emit('image', image.data, image.mimeType);
   }
 
+  function write(value) {
+          const json = stringify(value, null, 2);
+          const output = typeof value === 'string' ? value : (json ?? String(value));
+          const structured =
+            value !== null && typeof value === 'object' && !Array.isArray(value) ? json : '';
+          emit('text', output, structured ?? '');
+  }
+
+  const inputApi = makeInput(rpc, emitImage, write, decodeImage);
+
   function tab(id) {
     return Object.freeze({
       id: String(id),
+      ...inputApi(id),
       ...documentApi(id),
       async goto(url) {
         await rpc({ op: 'tab.goto', tabId: id, url: text(url, 'URL') });
@@ -298,13 +309,7 @@
     },
     nodeRepl: {
       value: Object.freeze({
-        write(value) {
-          const json = stringify(value, null, 2);
-          const output = typeof value === 'string' ? value : (json ?? String(value));
-          const structured =
-            value !== null && typeof value === 'object' && !Array.isArray(value) ? json : '';
-          emit('text', output, structured ?? '');
-        },
+        write,
         emitImage,
       }),
     },

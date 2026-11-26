@@ -1,3 +1,4 @@
+import type { InputCall } from './input';
 import type { UserTab } from './lease-tabs';
 import type { ConsoleLogOptions } from './console-logs';
 
@@ -105,6 +106,7 @@ export type PageCall = PageScope &
   );
 
 export type BrowserCall =
+  | InputCall
   | PageCall
   | { op: 'tabs.list' | 'tabs.selected' | 'user.openTabs' }
   | { op: 'user.claimTab'; tab: string | UserTab }
