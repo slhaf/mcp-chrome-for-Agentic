@@ -254,7 +254,7 @@ async function readBackgroundPages(
       signal.throwIfAborted();
       results.push({ url: resolvedUrl, title, content: null });
     } finally {
-      if (tabId !== undefined) await chrome.tabs.remove(tabId).catch(() => {});
+      if (tabId !== undefined) await devtools.removeTab(tabId);
     }
   }
   return results;
@@ -307,7 +307,7 @@ export async function runBrowserCall(
     case 'tab.title':
       return (await chrome.tabs.get(call.tabId)).title ?? '';
     case 'tab.close':
-      await chrome.tabs.remove(call.tabId);
+      await devtools.pageAction(call.tabId, signal, () => chrome.tabs.remove(call.tabId));
       return null;
     case 'tab.goto':
       return goto(devtools, call.tabId, call.url, signal);

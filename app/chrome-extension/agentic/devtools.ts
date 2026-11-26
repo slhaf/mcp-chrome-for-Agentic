@@ -90,6 +90,22 @@ export class DebuggerTab {
     await chrome.debugger.detach(this.target).catch(() => {});
   }
 
+  async removeTab() {
+    // Closing a page may itself open a beforeunload dialog. Keep the debugger attached until Chrome closes it.
+    let failed!: (error: unknown) => void;
+    const failure = new Promise<never>((_, reject) => { failed = reject; });
+    const handle = (dialog: JsDialog) =>
+      this.handleDialog(dialog.id, dialog.type === 'beforeunload', undefined, this.lifetime.signal);
+    const opened = (dialog: JsDialog) => { void handle(dialog).catch(failed); };
+    this.dialogListeners.add(opened);
+    try {
+      if (this.dialog) await handle(this.dialog);
+      await Promise.race([chrome.tabs.remove(this.target.tabId), failure]);
+    } finally {
+      this.dialogListeners.delete(opened);
+    }
+  }
+
   private async enableRuntime(target: Target) {
     const signal = this.lifetime.signal;
     await send(target, 'Runtime.enable', {}, signal);
@@ -359,6 +375,16 @@ export class BrowserDevTools {
     return tab.whilePageAvailable(signal, (active) =>
       tab.ordered(active, () => operation(tab, active)),
     );
+  }
+
+  async removeTab(tabId: number) {
+    try {
+      const tab = await this.open(tabId, new AbortController().signal).catch(() => undefined);
+      if (tab) await tab.removeTab();
+      else await chrome.tabs.remove(tabId);
+    } catch (error) {
+      if (await chrome.tabs.get(tabId).catch(() => undefined)) throw error;
+    }
   }
 
   async close() {

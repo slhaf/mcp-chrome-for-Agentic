@@ -143,7 +143,7 @@ export class LeaseTabs {
     this.require(id).mark = mark;
   }
 
-  async finish(explicitRelease: boolean) {
+  async finish(explicitRelease: boolean, closeTab: (id: number) => Promise<void>) {
     chrome.tabs.onRemoved.removeListener(this.removed);
     chrome.webNavigation.onCreatedNavigationTarget.removeListener(this.createdTarget);
     const handoffs: [number, boolean][] = [];
@@ -154,14 +154,6 @@ export class LeaseTabs {
     }
     if (handoffs.length) await chrome.storage.session.set({ [this.storageKey]: handoffs });
     else await chrome.storage.session.remove(this.storageKey);
-    await Promise.all(
-      close.map(async (id) => {
-        try {
-          await chrome.tabs.remove(id);
-        } catch (error) {
-          if (await chrome.tabs.get(id).catch(() => undefined)) throw error;
-        }
-      }),
-    );
+    await Promise.all(close.map(closeTab));
   }
 }
