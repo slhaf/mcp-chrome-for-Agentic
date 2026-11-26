@@ -1,4 +1,5 @@
 import { runBrowserCall } from './browser-ops';
+import { BrowserDevTools } from './devtools';
 import {
   BrowserError,
   errorDetails,
@@ -28,6 +29,7 @@ interface Lease {
   id: string;
   name: string;
   owner: Owner;
+  devtools: BrowserDevTools;
   idleMs: number;
   expiresAt: number;
   timer?: ReturnType<typeof setTimeout>;
@@ -136,6 +138,7 @@ export class BrowserLease {
         }
       } finally {
         await Promise.allSettled(lease.run?.operations ?? []);
+        await lease.devtools.close();
         this.lease = undefined;
         lease.owner.send({ type: 'leaseEnded', leaseId: lease.id });
         this.onChange();
@@ -164,6 +167,7 @@ export class BrowserLease {
         id: crypto.randomUUID(),
         name: request.name,
         owner,
+        devtools: new BrowserDevTools(),
         idleMs: request.idleTimeoutSeconds * 1000,
         expiresAt: 0,
       };
@@ -246,7 +250,7 @@ export class BrowserLease {
     ) {
       return Promise.resolve({ error: errorDetails(expired()) });
     }
-    const operation = runBrowserCall(message.call, run.cancellation.signal);
+    const operation = runBrowserCall(message.call, lease.devtools, run.cancellation.signal);
     run.operations.add(operation);
     return operation
       .then(

@@ -83,6 +83,13 @@ export type LocatorWaitState = 'attached' | 'detached' | 'visible' | 'hidden' | 
 export type Rect = { x: number; y: number; width: number; height: number };
 export type ScreenshotOptions = { fullPage?: boolean; clip?: Rect };
 
+export interface JsDialog {
+  id: string;
+  type: 'alert' | 'confirm' | 'prompt' | 'beforeunload';
+  message: string;
+  defaultValue?: string;
+}
+
 export type PageCall = PageScope &
   (
     | { op: 'tab.snapshot' }
@@ -107,12 +114,15 @@ export type BrowserCall =
         | 'tab.reload'
         | 'tab.back'
         | 'tab.forward'
+        | 'tab.getJsDialog'
         | 'frames.list';
       tabId: number;
     }
   | { op: 'tab.goto'; tabId: number; url: string }
   | { op: 'tab.waitForURL'; tabId: number; url: string; timeoutMs: number }
   | { op: 'tab.waitForLoadState'; tabId: number; timeoutMs: number }
+  | { op: 'tab.waitForJsDialog'; tabId: number; timeoutMs: number }
+  | { op: 'tab.handleJsDialog'; tabId: number; id: string; accept: boolean; text?: string }
   | { op: 'frames.get'; tabId: number; documentId: string }
   | { op: 'tab.screenshot'; tabId: number; options?: ScreenshotOptions }
   | { op: 'tab.clickAt'; tabId: number; x: number; y: number }

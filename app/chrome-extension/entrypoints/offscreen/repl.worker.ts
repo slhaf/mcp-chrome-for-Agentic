@@ -125,6 +125,23 @@ const sdk = String.raw`(send, emit) => {
     };
   }
 
+  function dialogHandle(tabId, dialog) {
+    if (dialog === null) return undefined;
+    const { id, ...details } = dialog;
+    return Object.freeze({
+      ...details,
+      async accept(value) {
+        if (value !== undefined && (details.type !== 'prompt' || typeof value !== 'string')) {
+          throw new TypeError('Only a prompt accepts a string value');
+        }
+        await rpc({ op: 'tab.handleJsDialog', tabId, id, accept: true, text: value });
+      },
+      async dismiss() {
+        await rpc({ op: 'tab.handleJsDialog', tabId, id, accept: false });
+      },
+    });
+  }
+
   function tab(id) {
     return Object.freeze({
       id,
@@ -142,6 +159,10 @@ const sdk = String.raw`(send, emit) => {
       waitForLoadState: (options) => rpc({
         op: 'tab.waitForLoadState', tabId: id, timeoutMs: timeout(options),
       }),
+      getJsDialog: async () => dialogHandle(id, await rpc({ op: 'tab.getJsDialog', tabId: id })),
+      waitForJsDialog: async (options) => dialogHandle(id, await rpc({
+        op: 'tab.waitForJsDialog', tabId: id, timeoutMs: timeout(options),
+      })),
       frames: Object.freeze({
         list: () => rpc({ op: 'frames.list', tabId: id }),
         get: async (documentId) => {

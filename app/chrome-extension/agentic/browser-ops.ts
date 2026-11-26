@@ -1,4 +1,4 @@
-import { captureTab, clickAt, evaluateDocument, scrollAt } from './devtools';
+import { captureTab, clickAt, evaluateDocument, scrollAt, type BrowserDevTools } from './devtools';
 import {
   BrowserError,
   type BrowserCall,
@@ -116,12 +116,15 @@ async function operatePage(call: DomCall, signal: AbortSignal) {
 function navigate(
   tabId: number,
   action: () => Promise<chrome.tabs.Tab | void>,
+  signal: AbortSignal,
   expectedUrl?: string,
 ) {
+  signal.throwIfAborted();
   return new Promise<null>((resolve, reject) => {
     let navigating = false;
     const finish = (error?: unknown) => {
       clearTimeout(timer);
+      signal.removeEventListener('abort', aborted);
       chrome.tabs.onUpdated.removeListener(updated);
       chrome.tabs.onRemoved.removeListener(removed);
       chrome.webNavigation.onHistoryStateUpdated.removeListener(sameDocument);
@@ -129,6 +132,7 @@ function navigate(
       if (error) reject(error);
       else resolve(null);
     };
+    const aborted = () => finish(signal.reason);
     const updated: Parameters<typeof chrome.tabs.onUpdated.addListener>[0] = (id, change, tab) => {
       if (id !== tabId) return;
       if (change.status === 'loading' || change.url) navigating = true;
@@ -155,6 +159,7 @@ function navigate(
     chrome.tabs.onRemoved.addListener(removed);
     chrome.webNavigation.onHistoryStateUpdated.addListener(sameDocument);
     chrome.webNavigation.onReferenceFragmentUpdated.addListener(sameDocument);
+    signal.addEventListener('abort', aborted, { once: true });
     void action().then((tab) => {
       if (expectedUrl && tab?.status === 'complete' && tab.url === expectedUrl && !tab.pendingUrl) {
         finish();
@@ -163,9 +168,11 @@ function navigate(
   });
 }
 
-function goto(tabId: number, url: string) {
+function goto(devtools: BrowserDevTools, tabId: number, url: string, signal: AbortSignal) {
   const href = new URL(url).href;
-  return navigate(tabId, () => chrome.tabs.update(tabId, { url: href }), href);
+  return devtools.pageAction(tabId, signal, (active) =>
+    navigate(tabId, () => chrome.tabs.update(tabId, { url: href }), active, href),
+  );
 }
 
 async function waitFor(
@@ -184,7 +191,11 @@ async function waitFor(
   }
 }
 
-export async function runBrowserCall(call: BrowserCall, signal: AbortSignal): Promise<unknown> {
+export async function runBrowserCall(
+  call: BrowserCall,
+  devtools: BrowserDevTools,
+  signal: AbortSignal,
+): Promise<unknown> {
   switch (call.op) {
     case 'tabs.list': {
       const tabs = await chrome.tabs.query({});
@@ -204,7 +215,7 @@ export async function runBrowserCall(call: BrowserCall, signal: AbortSignal): Pr
       const tab = await chrome.tabs.create({ url: 'about:blank' });
       if (tab.id === undefined)
         throw new BrowserError('browser_runtime_error', 'Chrome did not return the new tab ID.');
-      if (call.url !== undefined) await goto(tab.id, call.url);
+      if (call.url !== undefined) await goto(devtools, tab.id, call.url, signal);
       return tab.id;
     }
     case 'tab.get':
@@ -218,13 +229,30 @@ export async function runBrowserCall(call: BrowserCall, signal: AbortSignal): Pr
       await chrome.tabs.remove(call.tabId);
       return null;
     case 'tab.goto':
-      return goto(call.tabId, call.url);
+      return goto(devtools, call.tabId, call.url, signal);
     case 'tab.reload':
-      return navigate(call.tabId, () => chrome.tabs.reload(call.tabId));
+      return devtools.pageAction(call.tabId, signal, (active) =>
+        navigate(call.tabId, () => chrome.tabs.reload(call.tabId), active),
+      );
     case 'tab.back':
-      return navigate(call.tabId, () => chrome.tabs.goBack(call.tabId));
+      return devtools.pageAction(call.tabId, signal, (active) =>
+        navigate(call.tabId, () => chrome.tabs.goBack(call.tabId), active),
+      );
     case 'tab.forward':
-      return navigate(call.tabId, () => chrome.tabs.goForward(call.tabId));
+      return devtools.pageAction(call.tabId, signal, (active) =>
+        navigate(call.tabId, () => chrome.tabs.goForward(call.tabId), active),
+      );
+    case 'tab.getJsDialog':
+      return (await devtools.open(call.tabId, signal)).dialog ?? null;
+    case 'tab.waitForJsDialog':
+      return (await devtools.open(call.tabId, signal)).waitForDialog(call.timeoutMs, signal);
+    case 'tab.handleJsDialog':
+      return (await devtools.open(call.tabId, signal)).handleDialog(
+        call.id,
+        call.accept,
+        call.text,
+        signal,
+      );
     case 'tab.waitForURL': {
       const url = new URL(call.url).href;
       return waitFor(
@@ -269,14 +297,22 @@ export async function runBrowserCall(call: BrowserCall, signal: AbortSignal): Pr
           'The selected document is not an HTTP or HTTPS page.',
         );
       }
-      return evaluateDocument(call.tabId, frame.documentId, call.expression, signal);
+      return devtools.debuggerAction(call.tabId, signal, (session, active) =>
+        evaluateDocument(session, frame.documentId, call.expression, active),
+      );
     }
     case 'tab.screenshot':
-      return captureTab(call.tabId, call.options, signal);
+      return devtools.debuggerAction(call.tabId, signal, (session, active) =>
+        captureTab(session.target, call.options, active),
+      );
     case 'tab.clickAt':
-      return clickAt(call.tabId, call.x, call.y, signal);
+      return devtools.debuggerAction(call.tabId, signal, (session) =>
+        clickAt(session.target, call.x, call.y),
+      );
     case 'tab.scrollAt':
-      return scrollAt(call.tabId, call.x, call.y, call.deltaX, call.deltaY, signal);
+      return devtools.debuggerAction(call.tabId, signal, (session, active) =>
+        scrollAt(session.target, call.x, call.y, call.deltaX, call.deltaY, active),
+      );
     case 'element.screenshot': {
       const frame = await currentDocument(call);
       if (frame.parentFrameId !== -1) {
@@ -285,50 +321,54 @@ export async function runBrowserCall(call: BrowserCall, signal: AbortSignal): Pr
           'Element screenshots require the main document.',
         );
       }
-      const bounds = (await operatePage(
-        {
-          ...call,
-          documentId: frame.documentId,
-          op: 'element.query',
-          query: { type: 'bounds' },
-        },
-        signal,
-      )) as Rect;
-      return captureTab(call.tabId, { clip: bounds }, signal);
+      return devtools.debuggerAction(call.tabId, signal, async (session, active) => {
+        const bounds = (await operatePage(
+          {
+            ...call,
+            documentId: frame.documentId,
+            op: 'element.query',
+            query: { type: 'bounds' },
+          },
+          active,
+        )) as Rect;
+        return captureTab(session.target, { clip: bounds }, active);
+      });
     }
     case 'element.wait':
-      return waitFor(
-        call.timeoutMs,
-        signal,
-        async () => {
-          const state = (await operatePage(
-            {
-              ...call,
-              op: 'element.query',
-              query: { type: 'inspect' },
-            },
-            signal,
-          )) as ElementState;
-          switch (call.state) {
-            case 'attached':
-              return state.attached;
-            case 'detached':
-              return !state.attached;
-            case 'visible':
-              return state.visible;
-            case 'hidden':
-              return !state.visible;
-            case 'actionable':
-              return state.visible && state.enabled;
-          }
-        },
-        'The element did not reach the requested state.',
+      return devtools.pageAction(call.tabId, signal, (active) =>
+        waitFor(
+          call.timeoutMs,
+          active,
+          async () => {
+            const state = (await operatePage(
+              {
+                ...call,
+                op: 'element.query',
+                query: { type: 'inspect' },
+              },
+              active,
+            )) as ElementState;
+            switch (call.state) {
+              case 'attached':
+                return state.attached;
+              case 'detached':
+                return !state.attached;
+              case 'visible':
+                return state.visible;
+              case 'hidden':
+                return !state.visible;
+              case 'actionable':
+                return state.visible && state.enabled;
+            }
+          },
+          'The element did not reach the requested state.',
+        ),
       );
     case 'tab.snapshot':
     case 'element.query':
     case 'element.click':
     case 'element.fill':
     case 'element.press':
-      return operatePage(call, signal);
+      return devtools.pageAction(call.tabId, signal, (active) => operatePage(call, active));
   }
 }

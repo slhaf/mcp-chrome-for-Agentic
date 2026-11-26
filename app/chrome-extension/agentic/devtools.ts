@@ -1,72 +1,334 @@
-import { BrowserError, MAX_WIRE_BYTES, type Image, type ScreenshotOptions } from './protocol';
+import {
+  BrowserError,
+  MAX_WIRE_BYTES,
+  type Image,
+  type JsDialog,
+  type ScreenshotOptions,
+} from './protocol';
 
-type DebuggerSession = chrome.debugger.DebuggerSession;
+type Target = chrome.debugger.DebuggerSession;
 
 interface ExecutionContext {
-  id: number;
   uniqueId?: string;
   auxData?: { frameId?: string; isDefault?: boolean };
 }
 
-interface TargetAttached {
-  sessionId: string;
-  targetInfo?: { type?: string };
-}
-
-const queues = new Map<number, Promise<void>>();
-
-function abortError() {
-  return new BrowserError('browser_runtime_error', 'The browser operation was cancelled.');
-}
-
-function checkAbort(signal: AbortSignal) {
-  if (signal.aborted) throw abortError();
-}
-
-function waitFor<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(abortError());
+export function waitForSignal<T>(result: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const aborted = () => reject(abortError());
-    signal.addEventListener('abort', aborted, { once: true });
-    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', aborted));
+    const aborted = () => reject(signal.reason);
+    if (signal.aborted) aborted();
+    else signal.addEventListener('abort', aborted, { once: true });
+    void result.then(resolve, reject).finally(() => signal.removeEventListener('abort', aborted));
   });
 }
 
-async function withDebugger<T>(
-  tabId: number,
-  signal: AbortSignal,
-  operation: (root: DebuggerSession) => Promise<T>,
-): Promise<T> {
-  const previous = queues.get(tabId) ?? Promise.resolve();
-  let unlock!: () => void;
-  const gate = new Promise<void>((resolve) => (unlock = resolve));
-  const tail = previous.then(() => gate);
-  queues.set(tabId, tail);
-  await previous;
+function send<T>(target: Target, method: string, params: object, signal: AbortSignal): Promise<T> {
+  signal.throwIfAborted();
+  return waitForSignal(chrome.debugger.sendCommand(target, method, params) as Promise<T>, signal);
+}
 
-  const root = { tabId };
-  let attached = false;
-  try {
-    checkAbort(signal);
-    await chrome.debugger.attach(root, '1.3');
-    attached = true;
-    checkAbort(signal);
-    return await operation(root);
-  } finally {
-    if (attached) await chrome.debugger.detach(root).catch(() => {});
-    unlock();
-    if (queues.get(tabId) === tail) queues.delete(tabId);
+class DebuggerTab {
+  readonly target: { tabId: number };
+  readonly ready: Promise<void>;
+  private readonly attachment: Promise<void>;
+  private readonly lifetime = new AbortController();
+  private readonly dialogListeners = new Set<(dialog: JsDialog) => void>();
+  private readonly contexts = new Map<string, Map<string, ExecutionContext>>();
+  private readonly pendingChildren = new Set<Promise<void>>();
+  private childSessionsUnavailable = false;
+  private runtime?: Promise<void>;
+  private attached = false;
+  private queue = Promise.resolve();
+  private handlingDialog?: string;
+  dialog?: JsDialog;
+
+  constructor(
+    tabId: number,
+    private readonly forget: () => void,
+  ) {
+    this.target = { tabId };
+    this.attachment = chrome.debugger.attach(this.target, '1.3').then(() => {
+      this.attached = true;
+      chrome.debugger.onEvent.addListener(this.onEvent);
+      chrome.debugger.onDetach.addListener(this.onDetach);
+    });
+    this.ready = this.attachment.then(() =>
+      send(this.target, 'Page.enable', {}, this.lifetime.signal),
+    );
+  }
+
+  private readonly onDetach = (source: Target) => {
+    if (source.tabId !== this.target.tabId) return;
+    this.forget();
+    this.stopListening();
+  };
+
+  private stopListening() {
+    this.attached = false;
+    this.dialog = undefined;
+    chrome.debugger.onEvent.removeListener(this.onEvent);
+    chrome.debugger.onDetach.removeListener(this.onDetach);
+    this.lifetime.abort(
+      new BrowserError('browser_page_error', 'Chrome detached the tab debugger.'),
+    );
+  }
+
+  async close() {
+    await this.attachment.catch(() => {});
+    if (!this.attached) return;
+    this.stopListening();
+    await chrome.debugger.detach(this.target).catch(() => {});
+  }
+
+  private async enableRuntime(target: Target) {
+    const signal = this.lifetime.signal;
+    await send(target, 'Runtime.enable', {}, signal);
+    try {
+      await send(
+        target,
+        'Target.setAutoAttach',
+        {
+          autoAttach: true,
+          waitForDebuggerOnStart: false,
+          flatten: true,
+          filter: [{ type: 'iframe', exclude: false }],
+        },
+        signal,
+      );
+    } catch {
+      signal.throwIfAborted();
+      this.childSessionsUnavailable = true;
+    }
+  }
+
+  private contextStore(sessionId = '') {
+    let contexts = this.contexts.get(sessionId);
+    if (!contexts) this.contexts.set(sessionId, (contexts = new Map()));
+    return contexts;
+  }
+
+  private readonly onEvent = (source: Target, method: string, params?: object) => {
+    if (source.tabId !== this.target.tabId) return;
+    if (method === 'Page.javascriptDialogOpening' && !source.sessionId) {
+      const opening = params as { type: JsDialog['type']; message: string; defaultPrompt?: string };
+      const dialog: JsDialog = {
+        id: crypto.randomUUID(),
+        type: opening.type,
+        message: opening.message,
+      };
+      if (dialog.type === 'prompt') dialog.defaultValue = opening.defaultPrompt ?? '';
+      this.dialog = dialog;
+      for (const listener of this.dialogListeners) listener(dialog);
+    } else if (method === 'Page.javascriptDialogClosed' && !source.sessionId) {
+      this.dialog = undefined;
+    } else if (method === 'Runtime.executionContextCreated') {
+      const { context } = params as { context: ExecutionContext };
+      if (context.uniqueId) this.contextStore(source.sessionId).set(context.uniqueId, context);
+    } else if (method === 'Runtime.executionContextDestroyed') {
+      const { executionContextUniqueId } = params as { executionContextUniqueId?: string };
+      if (executionContextUniqueId)
+        this.contextStore(source.sessionId).delete(executionContextUniqueId);
+    } else if (method === 'Runtime.executionContextsCleared') {
+      this.contextStore(source.sessionId).clear();
+    } else if (method === 'Target.detachedFromTarget') {
+      const { sessionId } = params as { sessionId: string };
+      this.contexts.delete(sessionId);
+    } else if (method === 'Target.attachedToTarget') {
+      const { sessionId, targetInfo } = params as {
+        sessionId: string;
+        targetInfo: { type: string };
+      };
+      if (targetInfo.type !== 'iframe') return;
+      const task = this.enableRuntime({ tabId: this.target.tabId, sessionId })
+        .catch(() => {
+          this.childSessionsUnavailable = true;
+        })
+        .finally(() => this.pendingChildren.delete(task));
+      this.pendingChildren.add(task);
+    }
+  };
+
+  async whilePageAvailable<T>(signal: AbortSignal, operation: (signal: AbortSignal) => Promise<T>) {
+    const blocked = (dialog: JsDialog) =>
+      new BrowserError(
+        'browser_js_dialog_open',
+        `A ${dialog.type} JavaScript dialog is open. Handle it with tab.getJsDialog().`,
+      );
+    if (this.dialog) throw blocked(this.dialog);
+
+    const interrupted = new AbortController();
+    const opened = (dialog: JsDialog) => interrupted.abort(blocked(dialog));
+    this.dialogListeners.add(opened);
+    const active = AbortSignal.any([signal, interrupted.signal]);
+    try {
+      active.throwIfAborted();
+      return await waitForSignal(operation(active), active);
+    } finally {
+      this.dialogListeners.delete(opened);
+    }
+  }
+
+  async ordered<T>(signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
+    const previous = this.queue;
+    let unlock!: () => void;
+    const done = new Promise<void>((resolve) => (unlock = resolve));
+    this.queue = previous.then(() => done);
+    try {
+      await waitForSignal(previous, signal);
+      signal.throwIfAborted();
+      return await operation();
+    } finally {
+      unlock();
+    }
+  }
+
+  async waitForDialog(timeoutMs: number, signal: AbortSignal): Promise<JsDialog> {
+    if (this.dialog) return this.dialog;
+    const deadline = new AbortController();
+    const timer = setTimeout(
+      () =>
+        deadline.abort(
+          new BrowserError('browser_wait_timeout', 'No JavaScript dialog opened in the tab.'),
+        ),
+      Math.min(timeoutMs, 0x7fffffff),
+    );
+    let opened!: (dialog: JsDialog) => void;
+    const next = new Promise<JsDialog>((resolve) => (opened = resolve));
+    this.dialogListeners.add(opened);
+    try {
+      return await waitForSignal(
+        next,
+        AbortSignal.any([signal, this.lifetime.signal, deadline.signal]),
+      );
+    } finally {
+      clearTimeout(timer);
+      this.dialogListeners.delete(opened);
+    }
+  }
+
+  async handleDialog(
+    id: string,
+    accept: boolean,
+    text: string | undefined,
+    signal: AbortSignal,
+  ): Promise<null> {
+    const dialog = this.dialog;
+    if (dialog?.id !== id || this.handlingDialog === id) {
+      throw new BrowserError('browser_page_error', 'This JavaScript dialog is no longer active.');
+    }
+    this.handlingDialog = id;
+    try {
+      const promptText =
+        accept && dialog.type === 'prompt' ? (text ?? dialog.defaultValue) : undefined;
+      await send(this.target, 'Page.handleJavaScriptDialog', { accept, promptText }, signal);
+      if (this.dialog?.id === id) this.dialog = undefined;
+      return null;
+    } finally {
+      if (this.handlingDialog === id) this.handlingDialog = undefined;
+    }
+  }
+
+  async documentContext(marker: string, signal: AbortSignal) {
+    this.runtime ??= this.enableRuntime(this.target);
+    await waitForSignal(this.runtime, signal);
+    const expression = `globalThis[${JSON.stringify(marker)}] === true`;
+    const sightings = new Set<string>();
+    const deadline = performance.now() + 1500;
+    do {
+      while (this.pendingChildren.size)
+        await waitForSignal(Promise.all([...this.pendingChildren]), signal);
+      for (const [sessionId, store] of this.contexts) {
+        const target = sessionId ? { ...this.target, sessionId } : this.target;
+        const values = [...store.values()];
+        for (const isolated of values) {
+          const frameId = isolated.auxData?.frameId;
+          if (
+            !isolated.uniqueId ||
+            !frameId ||
+            isolated.auxData?.isDefault !== false ||
+            sightings.has(isolated.uniqueId)
+          )
+            continue;
+          const main = values.find(
+            (context) => context.auxData?.isDefault === true && context.auxData.frameId === frameId,
+          );
+          if (!main?.uniqueId) continue;
+          sightings.add(isolated.uniqueId);
+          const result = await send<{ result?: { value?: unknown } }>(
+            target,
+            'Runtime.evaluate',
+            {
+              expression,
+              uniqueContextId: isolated.uniqueId,
+              returnByValue: true,
+            },
+            signal,
+          );
+          if (result.result?.value === true) return { target, contextId: main.uniqueId };
+        }
+      }
+      if (performance.now() < deadline)
+        await waitForSignal(new Promise<void>((resolve) => setTimeout(resolve, 60)), signal);
+    } while (performance.now() < deadline);
+    throw new BrowserError(
+      'browser_page_error',
+      this.childSessionsUnavailable
+        ? 'The frame execution context is unavailable. Cross-site evaluation requires Chrome 125 or later.'
+        : 'The selected document changed before evaluation could start.',
+    );
   }
 }
 
-function send<T>(
-  session: DebuggerSession,
-  method: string,
-  params: Record<string, unknown>,
-  signal: AbortSignal,
-): Promise<T> {
-  checkAbort(signal);
-  return waitFor(chrome.debugger.sendCommand(session, method, params) as Promise<T>, signal);
+export class BrowserDevTools {
+  private readonly tabs = new Map<number, DebuggerTab>();
+
+  async open(tabId: number, signal: AbortSignal): Promise<DebuggerTab> {
+    signal.throwIfAborted();
+    let tab = this.tabs.get(tabId);
+    if (!tab) {
+      const session = new DebuggerTab(tabId, () => this.tabs.delete(tabId));
+      this.tabs.set(tabId, session);
+      void session.ready.catch(async () => {
+        await session.close();
+        if (this.tabs.get(tabId) === session) this.tabs.delete(tabId);
+      });
+      tab = session;
+    }
+    await waitForSignal(tab.ready, signal);
+    return tab;
+  }
+
+  async pageAction<T>(
+    tabId: number,
+    signal: AbortSignal,
+    operation: (signal: AbortSignal) => Promise<T>,
+  ) {
+    let tab: DebuggerTab;
+    try {
+      tab = await this.open(tabId, signal);
+    } catch {
+      // Chrome can deny debugger access while its tab or scripting APIs remain available.
+      signal.throwIfAborted();
+      return waitForSignal(operation(signal), signal);
+    }
+    return tab.whilePageAvailable(signal, operation);
+  }
+
+  async debuggerAction<T>(
+    tabId: number,
+    signal: AbortSignal,
+    operation: (session: DebuggerTab, signal: AbortSignal) => Promise<T>,
+  ) {
+    const tab = await this.open(tabId, signal);
+    return tab.whilePageAvailable(signal, (active) =>
+      tab.ordered(active, () => operation(tab, active)),
+    );
+  }
+
+  async close() {
+    await Promise.all([...this.tabs.values()].map((tab) => tab.close()));
+    this.tabs.clear();
+  }
 }
 
 async function markDocument(tabId: number, documentId: string, marker: string): Promise<void> {
@@ -96,254 +358,116 @@ async function unmarkDocument(tabId: number, documentId: string, marker: string)
 }
 
 export async function evaluateDocument(
-  tabId: number,
+  tab: DebuggerTab,
   documentId: string,
   expression: string,
   signal: AbortSignal,
 ): Promise<unknown> {
-  checkAbort(signal);
+  signal.throwIfAborted();
+  const { tabId } = tab.target;
   const marker = `__agentic_document_${crypto.randomUUID().replaceAll('-', '')}`;
-  await markDocument(tabId, documentId, marker);
   try {
-    return await withDebugger(tabId, signal, async (root) => {
-      const contexts = new Map<string, Map<string, ExecutionContext>>();
-      const pendingChildren = new Set<Promise<void>>();
-      let childSessionsUnavailable = false;
-      const contextStore = (sessionId?: string) => {
-        const id = sessionId ?? '';
-        let store = contexts.get(id);
-        if (!store) contexts.set(id, (store = new Map()));
-        return store;
-      };
-
-      const enableTargetAutoAttach = async (session: DebuggerSession) => {
-        await send(session, 'Runtime.enable', {}, signal);
-        try {
-          await send(
-            session,
-            'Target.setAutoAttach',
-            {
-              autoAttach: true,
-              waitForDebuggerOnStart: false,
-              flatten: true,
-              filter: [{ type: 'iframe', exclude: false }],
-            },
-            signal,
-          );
-        } catch {
-          checkAbort(signal);
-          childSessionsUnavailable = true;
-        }
-      };
-
-      const onEvent = (source: DebuggerSession, method: string, params?: object) => {
-        if (source.tabId !== tabId) return;
-        const event = (params ?? {}) as Record<string, unknown>;
-        if (method === 'Runtime.executionContextCreated') {
-          const data = event.context as ExecutionContext | undefined;
-          if (data?.uniqueId) {
-            contextStore(source.sessionId).set(data.uniqueId, data);
-          }
-        } else if (method === 'Runtime.executionContextDestroyed') {
-          const id = event.executionContextUniqueId;
-          if (typeof id === 'string') contextStore(source.sessionId).delete(id);
-        } else if (method === 'Runtime.executionContextsCleared') {
-          contextStore(source.sessionId).clear();
-        } else if (method === 'Target.detachedFromTarget') {
-          const id = event.sessionId;
-          if (typeof id === 'string') contexts.delete(id);
-        } else if (method === 'Target.attachedToTarget') {
-          const attached = event as unknown as TargetAttached;
-          if (attached.targetInfo?.type !== 'iframe' || typeof attached.sessionId !== 'string')
-            return;
-          const child = { tabId, sessionId: attached.sessionId };
-          let task!: Promise<void>;
-          task = enableTargetAutoAttach(child)
-            .catch(() => {
-              childSessionsUnavailable = true;
-            })
-            .finally(() => pendingChildren.delete(task));
-          pendingChildren.add(task);
-        }
-      };
-
-      chrome.debugger.onEvent.addListener(onEvent);
-      try {
-        await enableTargetAutoAttach(root);
-        const markerExpression = `globalThis[${JSON.stringify(marker)}] === true`;
-        const sightings = new Set<string>();
-        const deadline = performance.now() + 1500;
-        let selected: { session: DebuggerSession; contextId: string } | undefined;
-        do {
-          while (pendingChildren.size) await waitFor(Promise.all([...pendingChildren]), signal);
-          for (const [sessionId, store] of contexts) {
-            const session = sessionId ? { tabId, sessionId } : root;
-            const values = [...store.values()];
-            for (const isolated of values) {
-              const frameId = isolated.auxData?.frameId;
-              if (
-                !isolated.uniqueId ||
-                !frameId ||
-                isolated.auxData?.isDefault !== false ||
-                sightings.has(isolated.uniqueId)
-              )
-                continue;
-              const main = values.find(
-                (context) =>
-                  context.auxData?.isDefault === true && context.auxData.frameId === frameId,
-              );
-              if (!main?.uniqueId) continue;
-              sightings.add(isolated.uniqueId);
-              const result = await send<{ result?: { value?: unknown } }>(
-                session,
-                'Runtime.evaluate',
-                {
-                  expression: markerExpression,
-                  uniqueContextId: isolated.uniqueId,
-                  returnByValue: true,
-                },
-                signal,
-              );
-              if (result.result?.value === true) {
-                selected = { session, contextId: main.uniqueId };
-                break;
-              }
-            }
-            if (selected) break;
-          }
-          if (!selected && performance.now() < deadline)
-            await waitFor(new Promise<void>((resolve) => setTimeout(resolve, 60)), signal);
-        } while (!selected && performance.now() < deadline);
-
-        if (!selected) {
-          throw new BrowserError(
-            'browser_page_error',
-            childSessionsUnavailable
-              ? 'The frame execution context is unavailable. Cross-site evaluation requires Chrome 125 or later.'
-              : 'The selected document changed before evaluation could start.',
-          );
-        }
-
-        const result = await send<{
-          result?: { type: string; value?: unknown; unserializableValue?: string };
-          exceptionDetails?: { text?: string; exception?: { description?: string } };
-        }>(
-          selected.session,
-          'Runtime.evaluate',
-          {
-            expression,
-            uniqueContextId: selected.contextId,
-            returnByValue: true,
-            awaitPromise: true,
-            timeout: 30_000,
-          },
-          signal,
-        );
-        if (result.exceptionDetails) {
-          throw new BrowserError(
-            'browser_page_error',
-            result.exceptionDetails.exception?.description ??
-              result.exceptionDetails.text ??
-              'Page evaluation failed.',
-          );
-        }
-        if (result.result?.type === 'undefined') return null;
-        if (!result.result || !('value' in result.result)) {
-          throw new BrowserError('browser_page_error', 'Page evaluation must return a JSON value.');
-        }
-        return result.result.value;
-      } finally {
-        chrome.debugger.onEvent.removeListener(onEvent);
-      }
-    });
+    await waitForSignal(markDocument(tabId, documentId, marker), signal);
+    const { target, contextId } = await tab.documentContext(marker, signal);
+    const result = await send<{
+      result?: { type: string; value?: unknown };
+      exceptionDetails?: { text?: string; exception?: { description?: string } };
+    }>(
+      target,
+      'Runtime.evaluate',
+      {
+        expression,
+        uniqueContextId: contextId,
+        returnByValue: true,
+        awaitPromise: true,
+        timeout: 30_000,
+      },
+      signal,
+    );
+    if (result.exceptionDetails) {
+      throw new BrowserError(
+        'browser_page_error',
+        result.exceptionDetails.exception?.description ??
+          result.exceptionDetails.text ??
+          'Page evaluation failed.',
+      );
+    }
+    if (result.result?.type === 'undefined') return null;
+    if (!result.result || !('value' in result.result)) {
+      throw new BrowserError('browser_page_error', 'Page evaluation must return a JSON value.');
+    }
+    return result.result.value;
   } finally {
-    await unmarkDocument(tabId, documentId, marker);
+    await waitForSignal(unmarkDocument(tabId, documentId, marker), signal).catch(() => {});
   }
 }
 
 export async function captureTab(
-  tabId: number,
+  root: Target,
   options: ScreenshotOptions | undefined,
   signal: AbortSignal,
 ): Promise<Image> {
-  return withDebugger(tabId, signal, async (root) => {
-    let clip = options?.clip;
-    if (!clip && options?.fullPage) {
-      const metrics = await send<{
-        cssContentSize?: { x: number; y: number; width: number; height: number };
-      }>(root, 'Page.getLayoutMetrics', {}, signal);
-      if (!metrics.cssContentSize) {
-        throw new BrowserError('browser_page_error', 'Chrome did not return page dimensions.');
-      }
-      const { x, y, width, height } = metrics.cssContentSize;
-      clip = { x, y, width, height };
+  let clip = options?.clip;
+  if (!clip && options?.fullPage) {
+    const metrics = await send<{
+      cssContentSize?: { x: number; y: number; width: number; height: number };
+    }>(root, 'Page.getLayoutMetrics', {}, signal);
+    if (!metrics.cssContentSize) {
+      throw new BrowserError('browser_page_error', 'Chrome did not return page dimensions.');
     }
-    const result = await send<{ data: string }>(
-      root,
-      'Page.captureScreenshot',
-      {
-        format: 'png',
-        fromSurface: true,
-        ...(clip ? { clip: { ...clip, scale: 1 }, captureBeyondViewport: true } : {}),
-      },
-      signal,
+    const { x, y, width, height } = metrics.cssContentSize;
+    clip = { x, y, width, height };
+  }
+  const result = await send<{ data: string }>(
+    root,
+    'Page.captureScreenshot',
+    {
+      format: 'png',
+      fromSurface: true,
+      ...(clip ? { clip: { ...clip, scale: 1 }, captureBeyondViewport: true } : {}),
+    },
+    signal,
+  );
+  if (result.data.length >= MAX_WIRE_BYTES) {
+    throw new BrowserError(
+      'browser_result_too_large',
+      'The screenshot exceeds the WebSocket limit. Use a smaller clip.',
     );
-    if (result.data.length >= MAX_WIRE_BYTES) {
-      throw new BrowserError(
-        'browser_result_too_large',
-        'The screenshot exceeds the WebSocket limit. Use a smaller clip.',
-      );
-    }
-    return { mimeType: 'image/png', data: result.data };
-  });
+  }
+  return { mimeType: 'image/png', data: result.data };
 }
 
-export async function clickAt(
-  tabId: number,
-  x: number,
-  y: number,
-  signal: AbortSignal,
-): Promise<null> {
-  return withDebugger(tabId, signal, async (root) => {
-    await chrome.debugger.sendCommand(root, 'Input.dispatchMouseEvent', {
-      type: 'mousePressed',
-      x,
-      y,
-      button: 'left',
-      clickCount: 1,
-    });
-    await chrome.debugger.sendCommand(root, 'Input.dispatchMouseEvent', {
-      type: 'mouseReleased',
-      x,
-      y,
-      button: 'left',
-      clickCount: 1,
-    });
-    return null;
+export async function clickAt(root: Target, x: number, y: number): Promise<null> {
+  await chrome.debugger.sendCommand(root, 'Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x,
+    y,
+    button: 'left',
+    clickCount: 1,
   });
+  await chrome.debugger.sendCommand(root, 'Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x,
+    y,
+    button: 'left',
+    clickCount: 1,
+  });
+  return null;
 }
 
 export async function scrollAt(
-  tabId: number,
+  root: Target,
   x: number,
   y: number,
   deltaX: number,
   deltaY: number,
   signal: AbortSignal,
 ): Promise<null> {
-  return withDebugger(tabId, signal, async (root) => {
-    await send(
-      root,
-      'Input.dispatchMouseEvent',
-      {
-        type: 'mouseWheel',
-        x,
-        y,
-        deltaX,
-        deltaY,
-      },
-      signal,
-    );
-    return null;
-  });
+  await send(
+    root,
+    'Input.dispatchMouseEvent',
+    { type: 'mouseWheel', x, y, deltaX, deltaY },
+    signal,
+  );
+  return null;
 }
