@@ -1,6 +1,7 @@
 import { captureTab, send, type BrowserDevTools, type DebuggerTab } from './devtools';
 import {
   clipboardAction,
+  applyClipboardShortcut,
   focusElement,
   replaceValue,
   selectText,
@@ -72,7 +73,6 @@ type InputAction =
 export type InputCall = { op: 'input'; tabId: number } & InputAction;
 
 const observations = new WeakMap<DebuggerTab, Observations>();
-const clipboards = new WeakMap<BrowserDevTools, ClipboardItemData[]>();
 
 async function dialogAction(
   tab: DebuggerTab,
@@ -136,7 +136,8 @@ export async function runInput(
   const state = views;
 
   return tab.ordered(signal, async () => {
-    const items = clipboards.get(devtools) ?? [];
+    if (!tab.dialog) await tab.whilePageAvailable(signal, (active) => tab.enableClipboard(active));
+    const items = devtools.clipboard.items;
     if (call.action === 'clipboard.read') return items;
     if (call.action === 'clipboard.readText')
       return (
@@ -144,12 +145,13 @@ export async function runInput(
           ?.text ?? ''
       );
     if (call.action === 'clipboard.write') {
-      clipboards.set(devtools, call.items);
+      devtools.clipboard.write(call.items);
       return null;
     }
 
     if (call.action === 'ax.capture') {
       const capture = async (active: AbortSignal) => {
+        if (!tab.dialog) await tab.prepareAX(active);
         if (call.mode === 'screenshot' && tab.dialog)
           throw pageError(
             'The browser cannot capture the native JavaScript dialog as a page screenshot.',
@@ -178,6 +180,7 @@ export async function runInput(
     }
 
     const perform = async (active: AbortSignal) => {
+      if (call.action !== 'dom.snapshot') tab.noteInput();
       let pendingFrames: Promise<InputDocument[]> | undefined;
       const frames = () => (pendingFrames ??= documents(tab, active));
       const observed = async (id: number | string) => {
@@ -299,7 +302,7 @@ export async function runInput(
             (await focus(call.index, true)) ?? (await focusedNode(tab, await frames(), active));
           const entries = [{ mimeType: 'text/plain', text: call.text }];
           if (call.format === 'html') entries.unshift({ mimeType: 'text/html', text: call.text });
-          clipboards.set(devtools, [{ entries }]);
+          devtools.clipboard.write([{ entries }]);
           await clipboardAction(node, 'paste', [{ entries }], active);
           break;
         }
@@ -309,9 +312,7 @@ export async function runInput(
             throw pageError('Clipboard shortcuts cannot be held down.');
           const node = await focus(call.index, shortcut === 'paste' || shortcut === 'pastePlain');
           if (shortcut) {
-            const destination = node ?? (await focusedNode(tab, await frames(), active));
-            const result = await clipboardAction(destination, shortcut, items, active);
-            if (result) clipboards.set(devtools, result);
+            await applyClipboardShortcut(tab, devtools.clipboard, shortcut, active, node);
           } else {
             await sendKeys(tab.target, call.keys, call.duration, active);
           }

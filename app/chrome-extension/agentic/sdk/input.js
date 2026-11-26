@@ -44,32 +44,6 @@
       throw new TypeError('Expected a node_id from get_visible_dom()');
     return value;
   }
-  function clipboardItems(items) {
-    if (!Array.isArray(items)) throw new TypeError('Expected an array of clipboard items');
-    return items.map((item) => {
-      if (!Array.isArray(item?.entries)) throw new TypeError('Expected clipboard entries');
-      const entries = item.entries.map((entry) => {
-        const mimeType = text(entry.mimeType, 'mimeType');
-        if (!mimeType || (entry.text === undefined) === (entry.base64 === undefined))
-          throw new TypeError(
-            'A clipboard entry needs a MIME type and exactly one of text or base64',
-          );
-        return entry.text === undefined
-          ? { mimeType, base64: text(entry.base64, 'base64') }
-          : { mimeType, text: text(entry.text, 'text') };
-      });
-      if (item.presentationStyle === undefined) return { entries };
-      return {
-        entries,
-        presentationStyle: oneOf(
-          item.presentationStyle,
-          ['unspecified', 'inline', 'attachment'],
-          'clipboard presentation style',
-        ),
-      };
-    });
-  }
-
   return function inputApi(tabId) {
     const call = (action, params) => rpc({ op: 'input', tabId, action, ...params });
     const act = async (action, params) => {
@@ -207,10 +181,15 @@
       clipboard: Object.freeze({
         read: () => call('clipboard.read'),
         readText: () => call('clipboard.readText'),
-        write: (items) => act('clipboard.write', { items: clipboardItems(items) }),
+        write: (items) => act('clipboard.write', { items }),
         writeText: (value) =>
           act('clipboard.write', {
-            items: [{ entries: [{ mimeType: 'text/plain', text: text(value, 'Text') }] }],
+            items: [
+              {
+                entries: [{ mimeType: 'text/plain', text: text(value, 'Text') }],
+                presentationStyle: 'unspecified',
+              },
+            ],
           }),
       }),
     };

@@ -1,4 +1,6 @@
-import { pageError, onNode, type NodeTarget } from './input-target';
+import type { DebuggerTab } from './devtools';
+import type { SessionClipboard } from './input-clipboard';
+import { documents, focusedNode, pageError, onNode, type NodeTarget } from './input-target';
 
 export interface ClipboardItemData {
   presentationStyle?: 'unspecified' | 'inline' | 'attachment';
@@ -282,4 +284,16 @@ export async function clipboardAction(
 export function assertNode(target: import('./input-target').ElementTarget): NodeTarget {
   if (target.kind !== 'node') throw pageError('This action requires a document element.');
   return target;
+}
+
+export async function applyClipboardShortcut(
+  tab: DebuggerTab,
+  clipboard: SessionClipboard,
+  shortcut: 'copy' | 'cut' | 'paste' | 'pastePlain',
+  signal: AbortSignal,
+  target?: NodeTarget,
+) {
+  const destination = target ?? (await focusedNode(tab, await documents(tab, signal), signal));
+  const copied = await clipboardAction(destination, shortcut, clipboard.items, signal);
+  if (copied?.some((item) => item.entries.length)) clipboard.write(copied);
 }

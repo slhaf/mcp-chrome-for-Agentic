@@ -1,4 +1,5 @@
 import { ConsoleLogBuffer, type ConsoleLogOptions } from './console-logs';
+import { PageClipboard, SessionClipboard } from './input-clipboard';
 import {
   BrowserError,
   MAX_WIRE_BYTES,
@@ -10,7 +11,9 @@ import {
 type Target = chrome.debugger.DebuggerSession;
 
 interface ExecutionContext {
-  uniqueId?: string;
+  id: number;
+  uniqueId: string;
+  origin: string;
   auxData?: { frameId?: string; isDefault?: boolean };
 }
 
@@ -45,6 +48,12 @@ export class DebuggerTab {
   private childSessionsUnavailable = false;
   private readonly runtime: Promise<void>;
   private readonly logs = new ConsoleLogBuffer();
+  private readonly axTargets = new Set<string>();
+  private axRoot?: { id: string; loaderId: string };
+  private axNavigation = false;
+  private axActionPending = false;
+  private lastAXUpdate = 0;
+  private readonly clipboard: PageClipboard;
   private attached = false;
   private queue = Promise.resolve();
   private handlingDialog?: string;
@@ -53,8 +62,10 @@ export class DebuggerTab {
   constructor(
     tabId: number,
     private readonly forget: () => void,
+    clipboard: SessionClipboard,
   ) {
     this.target = { tabId };
+    this.clipboard = new PageClipboard(clipboard);
     this.attachment = chrome.debugger.attach(this.target, '1.3').then(() => {
       this.attached = true;
       chrome.debugger.onEvent.addListener(this.onEvent);
@@ -69,6 +80,7 @@ export class DebuggerTab {
 
   private readonly onDetach = (source: Target) => {
     if (source.tabId !== this.target.tabId) return;
+    void this.clipboard.restore(this.target.tabId);
     this.forget();
     this.stopListening();
   };
@@ -86,6 +98,8 @@ export class DebuggerTab {
   async close() {
     await this.attachment.catch(() => {});
     if (!this.attached) return;
+    const restoring = this.clipboard.restore(this.target.tabId);
+    if (!this.dialog) await restoring;
     this.stopListening();
     await chrome.debugger.detach(this.target).catch(() => {});
   }
@@ -93,10 +107,14 @@ export class DebuggerTab {
   async removeTab() {
     // Closing a page may itself open a beforeunload dialog. Keep the debugger attached until Chrome closes it.
     let failed!: (error: unknown) => void;
-    const failure = new Promise<never>((_, reject) => { failed = reject; });
+    const failure = new Promise<never>((_, reject) => {
+      failed = reject;
+    });
     const handle = (dialog: JsDialog) =>
       this.handleDialog(dialog.id, dialog.type === 'beforeunload', undefined, this.lifetime.signal);
-    const opened = (dialog: JsDialog) => { void handle(dialog).catch(failed); };
+    const opened = (dialog: JsDialog) => {
+      void handle(dialog).catch(failed);
+    };
     this.dialogListeners.add(opened);
     try {
       if (this.dialog) await handle(this.dialog);
@@ -135,7 +153,27 @@ export class DebuggerTab {
 
   private readonly onEvent = (source: Target, method: string, params?: object) => {
     if (source.tabId !== this.target.tabId) return;
-    if (method === 'Page.javascriptDialogOpening' && !source.sessionId) {
+    if (method === 'Accessibility.nodesUpdated' || method === 'Accessibility.loadComplete') {
+      this.lastAXUpdate = performance.now();
+    } else if (!source.sessionId && method === 'Page.frameStartedLoading') {
+      if ((params as { frameId: string }).frameId === this.axRoot?.id) {
+        this.axActionPending = true;
+        this.axNavigation = true;
+      }
+    } else if (!source.sessionId && method === 'Page.frameNavigated') {
+      const { frame } = params as { frame: { id: string; loaderId: string; parentId?: string } };
+      if (!frame.parentId) this.axRoot = frame;
+    } else if (!source.sessionId && method === 'Page.lifecycleEvent') {
+      const e = params as { frameId: string; loaderId: string; name: string };
+      if (
+        e.frameId === this.axRoot?.id &&
+        e.loaderId === this.axRoot.loaderId &&
+        (e.name === 'firstContentfulPaint' || e.name === 'firstPaint' || e.name === 'load')
+      )
+        this.axNavigation = false;
+    } else if (!source.sessionId && method === 'Page.frameStoppedLoading') {
+      if ((params as { frameId: string }).frameId === this.axRoot?.id) this.axNavigation = false;
+    } else if (method === 'Page.javascriptDialogOpening' && !source.sessionId) {
       const opening = params as { type: JsDialog['type']; message: string; defaultPrompt?: string };
       const dialog: JsDialog = {
         id: crypto.randomUUID(),
@@ -150,28 +188,37 @@ export class DebuggerTab {
     } else if (method === 'Runtime.executionContextCreated') {
       const { context } = params as { context: ExecutionContext };
       if (context.uniqueId) this.contextStore(source.sessionId).set(context.uniqueId, context);
+      this.clipboard.add(source, context);
     } else if (method === 'Runtime.executionContextDestroyed') {
       const { executionContextUniqueId } = params as { executionContextUniqueId?: string };
-      if (executionContextUniqueId)
+      if (executionContextUniqueId) {
         this.contextStore(source.sessionId).delete(executionContextUniqueId);
+        this.clipboard.forget(source, executionContextUniqueId);
+      }
     } else if (method === 'Runtime.executionContextsCleared') {
       this.contextStore(source.sessionId).clear();
+      this.clipboard.forget(source);
+    } else if (method === 'Runtime.bindingCalled') {
+      this.clipboard.receive(
+        source,
+        params as { name: string; executionContextId: number; payload: string },
+      );
     } else if (method === 'Target.detachedFromTarget') {
       const { sessionId } = params as { sessionId: string };
       this.contexts.delete(sessionId);
       this.frameTargets.delete(sessionId);
+      this.axTargets.delete(sessionId);
+      this.clipboard.forget({ tabId: this.target.tabId, sessionId });
     } else if (method === 'Target.attachedToTarget') {
       const { sessionId, targetInfo } = params as {
         sessionId: string;
-        targetInfo: { type: string; targetId: string };
+        targetInfo: { type: string };
       };
       if (targetInfo.type !== 'iframe') return;
       const childTarget = { tabId: this.target.tabId, sessionId };
       this.frameTargets.set(sessionId, childTarget);
       const task = this.enableRuntime(childTarget)
-        .catch(() => {
-          this.childSessionsUnavailable = true;
-        })
+        .catch(() => { this.childSessionsUnavailable = true; })
         .finally(() => this.pendingChildren.delete(task));
       this.pendingChildren.add(task);
     } else {
@@ -318,6 +365,50 @@ export class DebuggerTab {
     );
   }
 
+  noteInput() {
+    this.axActionPending = true;
+  }
+
+  async prepareAX(signal: AbortSignal) {
+    const targets = await this.attachedTargets(signal);
+    await Promise.all(
+      targets.map(async (target) => {
+        const id = target.sessionId ?? '';
+        if (this.axTargets.has(id)) return;
+        if (!id) {
+          const { frameTree } = await send<{
+            frameTree: { frame: { id: string; loaderId: string } };
+          }>(target, 'Page.getFrameTree', {}, signal);
+          this.axRoot = frameTree.frame;
+          await send(target, 'Page.setLifecycleEventsEnabled', { enabled: true }, signal);
+        }
+        await send(target, 'Accessibility.enable', {}, signal);
+        this.axTargets.add(id);
+      }),
+    );
+    if (!this.axActionPending) return;
+    this.axActionPending = false;
+    const started = performance.now();
+    let readySince = started;
+    do {
+      const now = performance.now();
+      if (this.axNavigation) readySince = now;
+      else if (now - Math.max(readySince, this.lastAXUpdate) >= 100 || now - readySince >= 750)
+        break;
+      await waitForSignal(new Promise<void>((resolve) => setTimeout(resolve, 25)), signal);
+    } while (performance.now() - started < 5000);
+  }
+
+  async enableClipboard(signal: AbortSignal) {
+    const targets = await this.attachedTargets(signal);
+    this.clipboard.active = true;
+    for (const target of targets) {
+      for (const context of this.contextStore(target.sessionId).values())
+        this.clipboard.add(target, context);
+    }
+    await waitForSignal(this.clipboard.ready(), signal);
+  }
+
   async attachedTargets(signal: AbortSignal): Promise<Target[]> {
     await waitForSignal(this.runtime, signal);
     while (this.pendingChildren.size)
@@ -333,12 +424,13 @@ export class DebuggerTab {
 
 export class BrowserDevTools {
   private readonly tabs = new Map<number, DebuggerTab>();
+  readonly clipboard = new SessionClipboard();
 
   async open(tabId: number, signal: AbortSignal): Promise<DebuggerTab> {
     signal.throwIfAborted();
     let tab = this.tabs.get(tabId);
     if (!tab) {
-      const session = new DebuggerTab(tabId, () => this.tabs.delete(tabId));
+      const session = new DebuggerTab(tabId, () => this.tabs.delete(tabId), this.clipboard);
       this.tabs.set(tabId, session);
       void session.ready.catch(async () => {
         await session.close();
@@ -373,7 +465,11 @@ export class BrowserDevTools {
   ) {
     const tab = await this.open(tabId, signal);
     return tab.whilePageAvailable(signal, (active) =>
-      tab.ordered(active, () => operation(tab, active)),
+      tab.ordered(active, async () => {
+        await tab.enableClipboard(active);
+        tab.noteInput();
+        return operation(tab, active);
+      }),
     );
   }
 
@@ -390,6 +486,7 @@ export class BrowserDevTools {
   async close() {
     await Promise.all([...this.tabs.values()].map((tab) => tab.close()));
     this.tabs.clear();
+    this.clipboard.items = [];
   }
 }
 
