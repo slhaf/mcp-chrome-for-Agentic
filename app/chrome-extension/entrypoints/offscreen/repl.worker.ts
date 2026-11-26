@@ -18,6 +18,7 @@ const sdk = String.raw`(send, emit) => {
   const calls = new Map();
   const stringify = JSON.stringify;
   const parse = JSON.parse;
+  const functionSource = Function.prototype.toString;
   let sequence = 0;
 
   function rpc(request) {
@@ -35,33 +36,134 @@ const sdk = String.raw`(send, emit) => {
     return value;
   }
 
-  function locator(tabId, target) {
+  function number(value, label) {
+    if (!Number.isFinite(value)) throw new TypeError(label + ' must be a finite number');
+    return value;
+  }
+
+  function timeout(options) {
+    const ms = options?.timeoutMs ?? 10000;
+    if (!Number.isSafeInteger(ms) || ms < 0) throw new TypeError('timeoutMs must be a nonnegative integer');
+    return ms;
+  }
+
+  function screenshot(options) {
+    if (options === undefined) return;
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError('Screenshot options must be an object');
+    }
+    const { fullPage, clip } = options;
+    if (fullPage !== undefined && typeof fullPage !== 'boolean') throw new TypeError('fullPage must be a boolean');
+    if (clip === undefined) return { fullPage };
+    if (fullPage) throw new TypeError('Choose either a full-page screenshot or a clip');
+    if (!clip || typeof clip !== 'object') throw new TypeError('clip must be a rectangle');
+    const { x, y, width, height } = clip;
+    if (number(x, 'clip.x') < 0 || number(y, 'clip.y') < 0 ||
+        number(width, 'clip.width') <= 0 || number(height, 'clip.height') <= 0) {
+      throw new TypeError('Clip coordinates must be nonnegative with positive dimensions');
+    }
+    return { clip: { x, y, width, height } };
+  }
+
+  function locator(scope, target) {
+    const query = (type, params) => rpc({ op: 'element.query', ...scope, target, query: { type, ...params } });
     return Object.freeze({
-      click: () => rpc({ op: 'element.click', tabId, target }),
+      click: () => rpc({ op: 'element.click', ...scope, target }),
       fill: (value) => {
         if (typeof value !== 'string') throw new TypeError('Value must be a string');
-        return rpc({ op: 'element.fill', tabId, target, value });
+        return rpc({ op: 'element.fill', ...scope, target, value });
       },
-      press: (key) => rpc({ op: 'element.press', tabId, target, value: text(key, 'Key') }),
+      press: (key) => rpc({ op: 'element.press', ...scope, target, value: text(key, 'Key') }),
+      nth: (index) => {
+        if (!Number.isSafeInteger(index) || index < 0) throw new TypeError('Index must be a nonnegative integer');
+        return locator(scope, { ...target, index });
+      },
+      count: () => query('count'),
+      textContent: () => query('textContent'),
+      innerText: () => query('innerText'),
+      getAttribute: (name) => query('getAttribute', { name: text(name, 'Attribute name') }),
+      isVisible: () => query('isVisible'),
+      isEnabled: () => query('isEnabled'),
+      setChecked: (checked) => {
+        if (typeof checked !== 'boolean') throw new TypeError('Checked state must be a boolean');
+        return query('setChecked', { checked });
+      },
+      selectOption: (value) => {
+        const values = Array.isArray(value) ? value : [value];
+        if (!values.every((item) => typeof item === 'string')) throw new TypeError('Option values must be strings');
+        return query('selectOption', { values });
+      },
+      waitFor: (options) => {
+        const state = options?.state ?? 'visible';
+        if (!['attached', 'detached', 'visible', 'hidden', 'actionable'].includes(state)) {
+          throw new TypeError('Unknown locator wait state');
+        }
+        return rpc({ op: 'element.wait', ...scope, target, state, timeoutMs: timeout(options) });
+      },
+      screenshot: () => rpc({ op: 'element.screenshot', ...scope, target }),
     });
+  }
+
+  function documentApi(tabId, documentId) {
+    const scope = { tabId, documentId };
+    return {
+      domSnapshot: () => rpc({ op: 'tab.snapshot', ...scope }),
+      locator: (selector) => locator(scope, { selector: text(selector, 'Selector') }),
+      ref: (ref) => locator(scope, { ref: text(ref, 'Reference') }),
+      getByRole: (role, options) => locator(scope, {
+        role: text(role, 'Role'),
+        name: options?.name === undefined ? undefined : text(options.name, 'Accessible name'),
+      }),
+      getByText: (value) => locator(scope, { text: text(value, 'Text') }),
+      getByLabel: (value) => locator(scope, { label: text(value, 'Label') }),
+      evaluate: (fn, arg) => {
+        if (typeof fn !== 'function') throw new TypeError('evaluate requires a function');
+        const argument = stringify(arg) ?? 'undefined';
+        const expression = '(' + functionSource.call(fn) + ')(' + argument + ')';
+        return rpc({ op: 'page.evaluate', ...scope, expression });
+      },
+    };
   }
 
   function tab(id) {
     return Object.freeze({
       id,
+      ...documentApi(id),
       goto: (url) => rpc({ op: 'tab.goto', tabId: id, url: text(url, 'URL') }),
       url: () => rpc({ op: 'tab.url', tabId: id }),
       title: () => rpc({ op: 'tab.title', tabId: id }),
       close: () => rpc({ op: 'tab.close', tabId: id }),
-      domSnapshot: () => rpc({ op: 'tab.snapshot', tabId: id }),
-      locator: (selector) => locator(id, { selector: text(selector, 'Selector') }),
-      ref: (ref) => locator(id, { ref: text(ref, 'Reference') }),
-      screenshot: () => rpc({ op: 'tab.screenshot', tabId: id }),
+      reload: () => rpc({ op: 'tab.reload', tabId: id }),
+      back: () => rpc({ op: 'tab.back', tabId: id }),
+      forward: () => rpc({ op: 'tab.forward', tabId: id }),
+      waitForURL: (url, options) => rpc({
+        op: 'tab.waitForURL', tabId: id, url: text(url, 'URL'), timeoutMs: timeout(options),
+      }),
+      waitForLoadState: (options) => rpc({
+        op: 'tab.waitForLoadState', tabId: id, timeoutMs: timeout(options),
+      }),
+      frames: Object.freeze({
+        list: () => rpc({ op: 'frames.list', tabId: id }),
+        get: async (documentId) => {
+          await rpc({ op: 'frames.get', tabId: id, documentId: text(documentId, 'Document ID') });
+          return Object.freeze({ documentId, ...documentApi(id, documentId) });
+        },
+      }),
+      screenshot: (options) => rpc({ op: 'tab.screenshot', tabId: id, options: screenshot(options) }),
+      clickAt: (x, y) => rpc({ op: 'tab.clickAt', tabId: id, x: number(x, 'x'), y: number(y, 'y') }),
+      scrollAt: (x, y, deltaX, deltaY) => rpc({
+        op: 'tab.scrollAt', tabId: id, x: number(x, 'x'), y: number(y, 'y'),
+        deltaX: number(deltaX, 'deltaX'), deltaY: number(deltaY, 'deltaY'),
+      }),
     });
   }
 
   const tabs = Object.freeze({
     list: () => rpc({ op: 'tabs.list' }),
+    selected: async () => {
+      const id = await rpc({ op: 'tabs.selected' });
+      return id === null ? null : tab(id);
+    },
     get: async (id) => {
       if (!Number.isSafeInteger(id) || id < 0) throw new TypeError('Tab ID must be a nonnegative integer');
       await rpc({ op: 'tab.get', tabId: id });

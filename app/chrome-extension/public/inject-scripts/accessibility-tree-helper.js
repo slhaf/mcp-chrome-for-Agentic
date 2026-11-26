@@ -120,6 +120,235 @@
     return '';
   }
 
+  function normalizeText(value) {
+    return (value || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function explicitLabel(el) {
+    const labelledBy = el.getAttribute('aria-labelledby');
+    if (labelledBy) {
+      const root = el.getRootNode();
+      const name = normalizeText(
+        labelledBy
+          .trim()
+          .split(/\s+/)
+          .map((id) => root.getElementById(id)?.textContent || '')
+          .join(' '),
+      );
+      if (name) return name;
+    }
+    const ariaLabel = normalizeText(el.getAttribute('aria-label'));
+    if (ariaLabel) return ariaLabel;
+    return normalizeText(
+      Array.from(el.labels || [], (label) => {
+        const text = document.createTreeWalker(label, NodeFilter.SHOW_TEXT);
+        let name = '';
+        while (text.nextNode()) {
+          if (!el.contains(text.currentNode)) name += text.currentNode.textContent;
+        }
+        return name;
+      }).join(' '),
+    );
+  }
+
+  function accessibleName(el) {
+    const label = explicitLabel(el);
+    if (label) return label;
+    const alt = normalizeText(el.getAttribute('alt'));
+    if (alt) return alt;
+    const tag = el.tagName.toLowerCase();
+    if (['button', 'a', 'summary', 'label'].includes(tag) || el.getAttribute('role') === 'button') {
+      const name = normalizeText(el.innerText || el.textContent);
+      if (name) return name;
+    }
+    const title = normalizeText(el.getAttribute('title'));
+    if (title) return title;
+    return normalizeText(inferLabel(el));
+  }
+
+  function allElements() {
+    const roots = [document];
+    const elements = [];
+    for (let i = 0; i < roots.length; i++) {
+      const root = roots[i];
+      for (const element of root.querySelectorAll('*')) {
+        elements.push(element);
+        if (element.shadowRoot) roots.push(element.shadowRoot);
+      }
+    }
+    return elements;
+  }
+
+  function matchesFor(target) {
+    if (target.ref !== undefined) {
+      const element = refs.get(target.ref)?.deref();
+      if (!element?.isConnected)
+        throw new Error('This page reference is stale. Take a new DOM snapshot.');
+      return [element];
+    }
+    if (target.selector !== undefined) {
+      const roots = [document];
+      const matches = [];
+      for (let i = 0; i < roots.length; i++) {
+        const root = roots[i];
+        matches.push(...root.querySelectorAll(target.selector));
+        for (const element of root.querySelectorAll('*')) {
+          if (element.shadowRoot) roots.push(element.shadowRoot);
+        }
+      }
+      return matches;
+    }
+    const elements = allElements();
+    if (target.role !== undefined) {
+      const role = target.role === 'img' ? 'image' : target.role;
+      return elements.filter(
+        (element) =>
+          inferRole(element) === role &&
+          (target.name === undefined || accessibleName(element) === normalizeText(target.name)),
+      );
+    }
+    if (target.label !== undefined) {
+      const label = normalizeText(target.label);
+      return elements.filter((element) => explicitLabel(element) === label);
+    }
+    if (target.text !== undefined) {
+      const text = normalizeText(target.text);
+      return elements.filter((element) => {
+        if (normalizeText(element.textContent) !== text) return false;
+        for (const child of element.querySelectorAll('*')) {
+          if (normalizeText(child.textContent) === text) return false;
+        }
+        return true;
+      });
+    }
+    throw new Error('The locator must specify selector, ref, role, text, or label.');
+  }
+
+  function selectedMatches(target) {
+    const matches = matchesFor(target);
+    if (target.index === undefined) return matches;
+    const match = matches[target.index];
+    return match ? [match] : [];
+  }
+
+  function resolve(target, allowMissing = false) {
+    const matches = selectedMatches(target);
+    if (matches.length > 1) throw new Error('The locator matches more than one page element.');
+    if (!matches.length && !allowMissing)
+      throw new Error('The locator did not match any page element.');
+    return matches[0];
+  }
+
+  function isVisible(element) {
+    if (!element.isConnected || element.getClientRects().length === 0) return false;
+    for (let current = element; current; ) {
+      const style = getComputedStyle(current);
+      if (
+        style.display === 'none' ||
+        style.visibility === 'hidden' ||
+        style.visibility === 'collapse' ||
+        style.opacity === '0'
+      )
+        return false;
+      current = current.parentElement || current.getRootNode()?.host || null;
+    }
+    return true;
+  }
+
+  function isEnabled(element) {
+    if (element.matches(':disabled')) return false;
+    for (let current = element; current; ) {
+      if (current.getAttribute('aria-disabled') === 'true') return false;
+      current = current.parentElement || current.getRootNode()?.host || null;
+    }
+    return true;
+  }
+
+  function query(target, action) {
+    if (action.type === 'count') return selectedMatches(target).length;
+    const stateOnly = ['inspect', 'isVisible', 'isEnabled'].includes(action.type);
+    const element = resolve(target, stateOnly);
+    if (!element) {
+      return action.type === 'inspect'
+        ? { attached: false, visible: false, enabled: false }
+        : false;
+    }
+    switch (action.type) {
+      case 'textContent':
+        return element.textContent;
+      case 'innerText':
+        return element.innerText ?? element.textContent ?? '';
+      case 'getAttribute':
+        return element.getAttribute(action.name);
+      case 'isVisible':
+        return isVisible(element);
+      case 'isEnabled':
+        return isEnabled(element);
+      case 'inspect':
+        return {
+          attached: element.isConnected,
+          visible: isVisible(element),
+          enabled: isEnabled(element),
+        };
+      case 'setChecked': {
+        if (!(element instanceof HTMLInputElement) || !['checkbox', 'radio'].includes(element.type))
+          throw new Error('setChecked requires a checkbox or radio input.');
+        if (!isVisible(element) || !isEnabled(element))
+          throw new Error('setChecked requires a visible, enabled input.');
+        if (element.checked === action.checked) return element.checked;
+        if (element.type === 'radio' && !action.checked)
+          throw new Error('A checked radio input cannot be unchecked directly.');
+        element.click();
+        if (element.checked !== action.checked)
+          throw new Error('The input did not reach the requested checked state.');
+        return element.checked;
+      }
+      case 'selectOption': {
+        if (!(element instanceof HTMLSelectElement))
+          throw new Error('selectOption requires a select element.');
+        if (!isVisible(element) || !isEnabled(element))
+          throw new Error('selectOption requires a visible, enabled select element.');
+        if (!element.multiple && action.values.length > 1)
+          throw new Error('A single-select element accepts only one value.');
+        const wanted = new Set(action.values);
+        const options = Array.from(element.options);
+        const selected = options.filter((option) => wanted.has(option.value));
+        if (action.values.some((value) => !options.some((option) => option.value === value)))
+          throw new Error('One or more requested option values were not found.');
+        if (
+          selected.some(
+            (option) => option.disabled || option.parentElement?.matches('optgroup:disabled'),
+          )
+        )
+          throw new Error('A requested option is disabled.');
+        const before = Array.from(element.selectedOptions, (option) => option.value);
+        for (const option of options) option.selected = wanted.has(option.value);
+        const values = Array.from(element.selectedOptions, (option) => option.value);
+        if (
+          before.length !== values.length ||
+          before.some((value, index) => value !== values[index])
+        ) {
+          element.dispatchEvent(new Event('input', { bubbles: true }));
+          element.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        return values;
+      }
+      case 'bounds': {
+        if (!isVisible(element))
+          throw new Error('Element screenshots require a visible page element.');
+        const rect = element.getBoundingClientRect();
+        return {
+          x: rect.left + window.scrollX,
+          y: rect.top + window.scrollY,
+          width: rect.width,
+          height: rect.height,
+        };
+      }
+      default:
+        throw new Error(`Unsupported DOM query action: ${action.type}`);
+    }
+  }
+
   function snapshot(documentId) {
     for (const [ref, weak] of refs) {
       if (!weak.deref()?.isConnected) refs.delete(ref);
@@ -168,28 +397,5 @@
     return lines.join('\n');
   }
 
-  function resolve(target) {
-    if (target.ref !== undefined) {
-      const element = refs.get(target.ref)?.deref();
-      if (!element?.isConnected)
-        throw new Error('This page reference is stale. Take a new DOM snapshot.');
-      return element;
-    }
-    const roots = [document];
-    let match;
-    for (let i = 0; i < roots.length; i++) {
-      const root = roots[i];
-      for (const element of root.querySelectorAll(target.selector)) {
-        if (match) throw new Error('The locator matches more than one page element.');
-        match = element;
-      }
-      for (const element of root.querySelectorAll('*')) {
-        if (element.shadowRoot) roots.push(element.shadowRoot);
-      }
-    }
-    if (!match) throw new Error('The locator did not match any page element.');
-    return match;
-  }
-
-  window.__agenticDom = { snapshot, resolve };
+  window.__agenticDom = { snapshot, resolve, query };
 })();

@@ -1,6 +1,7 @@
 export const SETTINGS_KEY = 'agenticBrowserSettings';
 export const STATUS_KEY = 'agenticBrowserStatus';
 export const API_VERSION = 1;
+export const MAX_WIRE_BYTES = 16 * 1024 * 1024;
 
 export interface Endpoint {
   id: string;
@@ -50,17 +51,72 @@ export type ReplResult = {
   isError?: boolean;
 };
 
-export type Target = { selector: string; ref?: never } | { ref: string; selector?: never };
+export type Target = (
+  | { selector: string }
+  | { ref: string }
+  | { role: string; name?: string }
+  | { text: string }
+  | { label: string }
+) & { index?: number };
+
+export interface PageScope {
+  tabId: number;
+  documentId?: string;
+}
+
+export type LocatorQuery =
+  | {
+      type:
+        | 'count'
+        | 'textContent'
+        | 'innerText'
+        | 'isVisible'
+        | 'isEnabled'
+        | 'inspect'
+        | 'bounds';
+    }
+  | { type: 'getAttribute'; name: string }
+  | { type: 'setChecked'; checked: boolean }
+  | { type: 'selectOption'; values: string[] };
+
+export type LocatorWaitState = 'attached' | 'detached' | 'visible' | 'hidden' | 'actionable';
+export type Rect = { x: number; y: number; width: number; height: number };
+export type ScreenshotOptions = { fullPage?: boolean; clip?: Rect };
+
+export type PageCall = PageScope &
+  (
+    | { op: 'tab.snapshot' }
+    | { op: 'page.evaluate'; expression: string }
+    | { op: 'element.click'; target: Target }
+    | { op: 'element.fill' | 'element.press'; target: Target; value: string }
+    | { op: 'element.query'; target: Target; query: LocatorQuery }
+    | { op: 'element.wait'; target: Target; state: LocatorWaitState; timeoutMs: number }
+    | { op: 'element.screenshot'; target: Target }
+  );
+
 export type BrowserCall =
-  | { op: 'tabs.list' }
+  | PageCall
+  | { op: 'tabs.list' | 'tabs.selected' }
   | { op: 'tabs.new'; url?: string }
   | {
-      op: 'tab.get' | 'tab.url' | 'tab.title' | 'tab.close' | 'tab.snapshot' | 'tab.screenshot';
+      op:
+        | 'tab.get'
+        | 'tab.url'
+        | 'tab.title'
+        | 'tab.close'
+        | 'tab.reload'
+        | 'tab.back'
+        | 'tab.forward'
+        | 'frames.list';
       tabId: number;
     }
   | { op: 'tab.goto'; tabId: number; url: string }
-  | { op: 'element.click'; tabId: number; target: Target }
-  | { op: 'element.fill' | 'element.press'; tabId: number; target: Target; value: string };
+  | { op: 'tab.waitForURL'; tabId: number; url: string; timeoutMs: number }
+  | { op: 'tab.waitForLoadState'; tabId: number; timeoutMs: number }
+  | { op: 'frames.get'; tabId: number; documentId: string }
+  | { op: 'tab.screenshot'; tabId: number; options?: ScreenshotOptions }
+  | { op: 'tab.clickAt'; tabId: number; x: number; y: number }
+  | { op: 'tab.scrollAt'; tabId: number; x: number; y: number; deltaX: number; deltaY: number };
 
 export type OffscreenRequest = { to: 'agentic-offscreen'; leaseId: string } & (
   | { type: 'eval'; runId: string; code: string; timeoutMs: number }

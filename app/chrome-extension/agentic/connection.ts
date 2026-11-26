@@ -1,6 +1,7 @@
 import { BrowserLease } from './lease';
 import {
   API_VERSION,
+  MAX_WIRE_BYTES,
   errorDetails,
   type BrowserSettings,
   type Endpoint,
@@ -42,7 +43,7 @@ function parseRequest(message: Record<string, unknown>): LeaseRequest | undefine
 
 interface Peer {
   socket: WebSocket;
-  send(message: object): void;
+  send(message: object | string): void;
   welcomeTimer?: ReturnType<typeof setTimeout>;
   heartbeat?: ReturnType<typeof setInterval>;
   awaitingPong: boolean;
@@ -76,7 +77,7 @@ export class AgentConnection {
       awaitingPong: false,
       send: (message) => {
         if (this.peer === peer && socket.readyState === WebSocket.OPEN)
-          socket.send(JSON.stringify(message));
+          socket.send(typeof message === 'string' ? message : JSON.stringify(message));
       },
     };
     this.peer = peer;
@@ -191,7 +192,22 @@ export class AgentConnection {
       return;
     }
     void this.lease.execute(peer, request).then(
-      (result) => peer.send({ type: 'result', requestId: request.requestId, result }),
+      (result) => {
+        const payload = JSON.stringify({ type: 'result', requestId: request.requestId, result });
+        if (new TextEncoder().encode(payload).byteLength <= MAX_WIRE_BYTES) {
+          peer.send(payload);
+        } else {
+          peer.send({
+            type: 'result',
+            requestId: request.requestId,
+            error: {
+              code: 'browser_result_too_large',
+              message:
+                'The browser result exceeds the WebSocket limit. Use a smaller capture or return fewer images.',
+            },
+          });
+        }
+      },
       (error: unknown) =>
         peer.send({ type: 'result', requestId: request.requestId, error: errorDetails(error) }),
     );

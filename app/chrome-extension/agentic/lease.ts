@@ -21,7 +21,7 @@ interface Owner {
 interface Run {
   id: string;
   operations: Set<Promise<unknown>>;
-  accepting: boolean;
+  cancellation: AbortController;
 }
 
 interface Lease {
@@ -122,7 +122,7 @@ export class BrowserLease {
 
   private end(lease: Lease): Promise<void> {
     if (lease.stopping) return lease.stopping;
-    if (lease.run) lease.run.accepting = false;
+    lease.run?.cancellation.abort(expired());
     clearTimeout(lease.timer);
     lease.stopping = (async () => {
       // The offscreen page might already have been removed by Chrome.
@@ -202,7 +202,11 @@ export class BrowserLease {
       }
     }
 
-    const run: Run = { id: crypto.randomUUID(), operations: new Set(), accepting: true };
+    const run: Run = {
+      id: crypto.randomUUID(),
+      operations: new Set(),
+      cancellation: new AbortController(),
+    };
     lease.run = run;
     const startedAt = Date.now();
     try {
@@ -222,7 +226,7 @@ export class BrowserLease {
       if (lease.stopping) throw expired();
       return result;
     } finally {
-      run.accepting = false;
+      run.cancellation.abort(expired());
       await Promise.allSettled(run.operations);
       lease.run = undefined;
       this.renew(lease);
@@ -236,12 +240,13 @@ export class BrowserLease {
       sender.id !== chrome.runtime.id ||
       sender.url !== chrome.runtime.getURL(OFFSCREEN_PATH) ||
       lease?.id !== message.leaseId ||
-      !run?.accepting ||
+      !run ||
+      run.cancellation.signal.aborted ||
       run.id !== message.runId
     ) {
       return Promise.resolve({ error: errorDetails(expired()) });
     }
-    const operation = runBrowserCall(message.call);
+    const operation = runBrowserCall(message.call, run.cancellation.signal);
     run.operations.add(operation);
     return operation
       .then(
