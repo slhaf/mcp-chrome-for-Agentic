@@ -24,7 +24,9 @@ export default defineBackground(() => {
         error: chrome.i18n.getMessage('endpointDuplicateStored'),
       };
     }
-    void chrome.storage.session.set({ [STATUS_KEY]: { busy: lease.busy, agents } });
+    void chrome.storage.session.set({
+      [STATUS_KEY]: { busy: lease.busy, displayName: lease.displayName, agents },
+    });
   };
   const lease = new BrowserLease(() => {
     for (const connection of connections.values()) connection.publishBusy();

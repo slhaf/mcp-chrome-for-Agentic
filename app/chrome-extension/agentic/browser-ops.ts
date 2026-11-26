@@ -1,4 +1,5 @@
 import { captureTab, clickAt, evaluateDocument, scrollAt, type BrowserDevTools } from './devtools';
+import type { LeaseTabs } from './lease-tabs';
 import {
   BrowserError,
   type BrowserCall,
@@ -118,6 +119,7 @@ function navigate(
   action: () => Promise<chrome.tabs.Tab | void>,
   signal: AbortSignal,
   expectedUrl?: string,
+  timeoutMs = 15_000,
 ) {
   signal.throwIfAborted();
   return new Promise<null>((resolve, reject) => {
@@ -127,6 +129,7 @@ function navigate(
       signal.removeEventListener('abort', aborted);
       chrome.tabs.onUpdated.removeListener(updated);
       chrome.tabs.onRemoved.removeListener(removed);
+      chrome.webNavigation.onErrorOccurred.removeListener(failed);
       chrome.webNavigation.onHistoryStateUpdated.removeListener(sameDocument);
       chrome.webNavigation.onReferenceFragmentUpdated.removeListener(sameDocument);
       if (error) reject(error);
@@ -147,16 +150,21 @@ function navigate(
     const sameDocument = (details: { tabId: number; frameId: number }) => {
       if (details.tabId === tabId && details.frameId === 0) finish();
     };
+    const failed = (event: { tabId: number; frameId: number; error: string }) => {
+      if (event.tabId === tabId && event.frameId === 0)
+        finish(new BrowserError('browser_page_error', event.error));
+    };
     const removed = (id: number) => {
       if (id === tabId)
         finish(new BrowserError('browser_page_error', 'The tab was closed during navigation.'));
     };
     const timer = setTimeout(
       () => finish(new BrowserError('browser_wait_timeout', 'Navigation timed out.')),
-      15_000,
+      timeoutMs,
     );
     chrome.tabs.onUpdated.addListener(updated);
     chrome.tabs.onRemoved.addListener(removed);
+    chrome.webNavigation.onErrorOccurred.addListener(failed);
     chrome.webNavigation.onHistoryStateUpdated.addListener(sameDocument);
     chrome.webNavigation.onReferenceFragmentUpdated.addListener(sameDocument);
     signal.addEventListener('abort', aborted, { once: true });
@@ -191,30 +199,91 @@ async function waitFor(
   }
 }
 
+async function readBackgroundPages(
+  call: Extract<BrowserCall, { op: 'tabs.content' }>,
+  signal: AbortSignal,
+) {
+  const results: { url: string; title: string | null; content: string | null }[] = [];
+  for (const url of call.urls) {
+    signal.throwIfAborted();
+    let tabId: number | undefined;
+    let resolvedUrl = url;
+    let title: string | null = null;
+    try {
+      const href = new URL(url);
+      if (!['http:', 'https:'].includes(href.protocol))
+        throw new BrowserError(
+          'browser_page_error',
+          'Content extraction requires an HTTP or HTTPS page.',
+        );
+      const tab = await chrome.tabs.create({ url: 'about:blank', active: false });
+      tabId = tab.id!;
+      await navigate(
+        tabId,
+        () => chrome.tabs.update(tabId!, { url: href.href }),
+        signal,
+        href.href,
+        call.timeoutMs,
+      );
+      const [page] = await chrome.scripting.executeScript({
+        target: { tabId },
+        args: [call.contentType],
+        func: (kind: string) => ({
+          url: location.href,
+          title: document.title,
+          content:
+            kind === 'html'
+              ? document.documentElement.outerHTML
+              : kind === 'text'
+                ? (document.body?.innerText ?? '')
+                : '',
+        }),
+      });
+      if (!page?.result)
+        throw new BrowserError('browser_page_error', 'The page could not be read.');
+      resolvedUrl = page.result.url;
+      title = page.result.title;
+      const content =
+        call.contentType === 'domSnapshot'
+          ? String(await operatePage({ op: 'tab.snapshot', tabId }, signal))
+          : page.result.content;
+      results.push({ url: resolvedUrl, title, content });
+    } catch {
+      signal.throwIfAborted();
+      results.push({ url: resolvedUrl, title, content: null });
+    } finally {
+      if (tabId !== undefined) await chrome.tabs.remove(tabId).catch(() => {});
+    }
+  }
+  return results;
+}
+
 export async function runBrowserCall(
-  call: BrowserCall,
+  call: Exclude<BrowserCall, { op: 'session.name' }>,
   devtools: BrowserDevTools,
   signal: AbortSignal,
+  tabs: LeaseTabs,
 ): Promise<unknown> {
+  if ('tabId' in call) tabs.require(call.tabId);
   switch (call.op) {
-    case 'tabs.list': {
-      const tabs = await chrome.tabs.query({});
-      return tabs.map(({ id, windowId, title, url, active }) => ({
-        id,
-        windowId,
-        title,
-        url,
-        active,
-      }));
-    }
-    case 'tabs.selected': {
-      const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-      return tab?.id ?? null;
-    }
+    case 'tabs.list':
+      return tabs.list();
+    case 'tabs.selected':
+      return (await tabs.selected()) ?? null;
+    case 'user.openTabs':
+      return tabs.openTabs();
+    case 'user.claimTab':
+      return tabs.claim(call.tab);
+    case 'tab.mark':
+      tabs.mark(call.tabId, call.mark);
+      return null;
+    case 'tabs.content':
+      return readBackgroundPages(call, signal);
     case 'tabs.new': {
       const tab = await chrome.tabs.create({ url: 'about:blank' });
       if (tab.id === undefined)
         throw new BrowserError('browser_runtime_error', 'Chrome did not return the new tab ID.');
+      tabs.registerCreated(tab.id);
       if (call.url !== undefined) await goto(devtools, tab.id, call.url, signal);
       return tab.id;
     }
@@ -369,6 +438,9 @@ export async function runBrowserCall(
     case 'tab.snapshot':
     case 'element.query':
     case 'element.click':
+      return tabs.trackTargets(call.tabId, () =>
+        devtools.pageAction(call.tabId, signal, (active) => operatePage(call, active)),
+      );
     case 'element.fill':
     case 'element.press':
       return devtools.pageAction(call.tabId, signal, (active) => operatePage(call, active));

@@ -81,7 +81,9 @@ async function initialize() {
   });
   const fromBase64 = context.newFunction('fromBase64', (data) => {
     const raw = atob(context.getString(data));
-    return context.newArrayBuffer(Uint8Array.from(raw, (character) => character.charCodeAt(0)).buffer);
+    return context.newArrayBuffer(
+      Uint8Array.from(raw, (character) => character.charCodeAt(0)).buffer,
+    );
   });
   const outputBytes = context.newFunction('outputBytes', (buffer, offset, length) => {
     if (!current) return;
@@ -104,12 +106,22 @@ async function initialize() {
     }
   });
   const factory = context.unwrapResult(context.evalCode(sdk));
+  const browserId = context.newString(self.name);
   const controller = context.unwrapResult(
-    context.callFunction(factory, context.undefined, callBrowser, emit, fromBase64, outputBytes),
+    context.callFunction(
+      factory,
+      context.undefined,
+      callBrowser,
+      emit,
+      fromBase64,
+      outputBytes,
+      browserId,
+    ),
   );
   const settle = context.getProp(controller, 'settle');
   const clear = context.getProp(controller, 'clear');
   controller.dispose();
+  browserId.dispose();
   factory.dispose();
   callBrowser.dispose();
   emit.dispose();

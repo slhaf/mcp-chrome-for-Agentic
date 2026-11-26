@@ -23,6 +23,7 @@ export function normalizeWebSocketEndpoint(value: string): string | undefined {
 
 export interface BrowserStatus {
   busy: boolean;
+  displayName?: string;
   agents: Record<string, EndpointStatus>;
 }
 

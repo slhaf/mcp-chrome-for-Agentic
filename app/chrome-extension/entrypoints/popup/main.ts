@@ -17,6 +17,7 @@ localize();
 const form = document.querySelector<HTMLFormElement>('#settings-form')!;
 const browserName = document.querySelector<HTMLInputElement>('#browser-name')!;
 const browserStatus = document.querySelector<HTMLElement>('#browser-status')!;
+const sessionName = document.querySelector<HTMLElement>('#session-name')!;
 const connections = document.querySelector<HTMLElement>('#connections')!;
 const empty = document.querySelector<HTMLElement>('#empty-connections')!;
 const template = document.querySelector<HTMLTemplateElement>('#connection-template')!;
@@ -30,6 +31,8 @@ function connectionRows() {
 }
 
 function renderStatus() {
+  sessionName.textContent = status?.displayName ?? '';
+  sessionName.hidden = !status?.displayName;
   const rows = connectionRows();
   empty.hidden = rows.length !== 0;
   for (const row of rows) {

@@ -1,4 +1,4 @@
-(send, emit, fromBase64, outputBytes) => {
+(send, emit, fromBase64, outputBytes, browserId) => {
   const calls = new Map();
   const stringify = JSON.stringify;
   const parse = JSON.parse;
@@ -27,7 +27,8 @@
 
   function timeout(options) {
     const ms = options?.timeoutMs ?? 10000;
-    if (!Number.isSafeInteger(ms) || ms < 0) throw new TypeError('timeoutMs must be a nonnegative integer');
+    if (!Number.isSafeInteger(ms) || ms < 0)
+      throw new TypeError('timeoutMs must be a nonnegative integer');
     return ms;
   }
 
@@ -37,20 +38,26 @@
       throw new TypeError('Screenshot options must be an object');
     }
     const { fullPage, clip } = options;
-    if (fullPage !== undefined && typeof fullPage !== 'boolean') throw new TypeError('fullPage must be a boolean');
+    if (fullPage !== undefined && typeof fullPage !== 'boolean')
+      throw new TypeError('fullPage must be a boolean');
     if (clip === undefined) return { fullPage };
     if (fullPage) throw new TypeError('Choose either a full-page screenshot or a clip');
     if (!clip || typeof clip !== 'object') throw new TypeError('clip must be a rectangle');
     const { x, y, width, height } = clip;
-    if (number(x, 'clip.x') < 0 || number(y, 'clip.y') < 0 ||
-        number(width, 'clip.width') <= 0 || number(height, 'clip.height') <= 0) {
+    if (
+      number(x, 'clip.x') < 0 ||
+      number(y, 'clip.y') < 0 ||
+      number(width, 'clip.width') <= 0 ||
+      number(height, 'clip.height') <= 0
+    ) {
       throw new TypeError('Clip coordinates must be nonnegative with positive dimensions');
     }
     return { clip: { x, y, width, height } };
   }
 
   function locator(scope, target) {
-    const query = (type, params) => rpc({ op: 'element.query', ...scope, target, query: { type, ...params } });
+    const query = (type, params) =>
+      rpc({ op: 'element.query', ...scope, target, query: { type, ...params } });
     return Object.freeze({
       click: () => rpc({ op: 'element.click', ...scope, target }),
       fill: (value) => {
@@ -59,7 +66,8 @@
       },
       press: (key) => rpc({ op: 'element.press', ...scope, target, value: text(key, 'Key') }),
       nth: (index) => {
-        if (!Number.isSafeInteger(index) || index < 0) throw new TypeError('Index must be a nonnegative integer');
+        if (!Number.isSafeInteger(index) || index < 0)
+          throw new TypeError('Index must be a nonnegative integer');
         return locator(scope, { ...target, index });
       },
       count: () => query('count'),
@@ -74,7 +82,8 @@
       },
       selectOption: (value) => {
         const values = Array.isArray(value) ? value : [value];
-        if (!values.every((item) => typeof item === 'string')) throw new TypeError('Option values must be strings');
+        if (!values.every((item) => typeof item === 'string'))
+          throw new TypeError('Option values must be strings');
         return query('selectOption', { values });
       },
       waitFor: (options) => {
@@ -84,7 +93,8 @@
         }
         return rpc({ op: 'element.wait', ...scope, target, state, timeoutMs: timeout(options) });
       },
-      screenshot: async () => decodeImage(await rpc({ op: 'element.screenshot', ...scope, target })),
+      screenshot: async () =>
+        decodeImage(await rpc({ op: 'element.screenshot', ...scope, target })),
     });
   }
 
@@ -94,10 +104,11 @@
       domSnapshot: () => rpc({ op: 'tab.snapshot', ...scope }),
       locator: (selector) => locator(scope, { selector: text(selector, 'Selector') }),
       ref: (ref) => locator(scope, { ref: text(ref, 'Reference') }),
-      getByRole: (role, options) => locator(scope, {
-        role: text(role, 'Role'),
-        name: options?.name === undefined ? undefined : text(options.name, 'Accessible name'),
-      }),
+      getByRole: (role, options) =>
+        locator(scope, {
+          role: text(role, 'Role'),
+          name: options?.name === undefined ? undefined : text(options.name, 'Accessible name'),
+        }),
       getByText: (value) => locator(scope, { text: text(value, 'Text') }),
       getByLabel: (value) => locator(scope, { label: text(value, 'Label') }),
       evaluate: (fn, arg) => {
@@ -131,13 +142,17 @@
       throw new TypeError('Console log options must be an object');
     }
     const { filter, levels, limit = 100 } = options;
-    if (filter !== undefined && typeof filter !== 'string') throw new TypeError('filter must be a string');
-    if (!Number.isSafeInteger(limit) || limit < 1) throw new TypeError('limit must be a positive integer');
+    if (filter !== undefined && typeof filter !== 'string')
+      throw new TypeError('filter must be a string');
+    if (!Number.isSafeInteger(limit) || limit < 1)
+      throw new TypeError('limit must be a positive integer');
     if (levels === undefined) return { filter, limit };
-    if (!Array.isArray(levels) || levels.length === 0) throw new TypeError('levels must be a nonempty array');
+    if (!Array.isArray(levels) || levels.length === 0)
+      throw new TypeError('levels must be a nonempty array');
     const normalized = Array.from(levels, (level) => {
       if (level === 'warning') return 'warn';
-      if (!['debug', 'info', 'log', 'warn', 'error'].includes(level)) throw new TypeError('Unknown console log level');
+      if (!['debug', 'info', 'log', 'warn', 'error'].includes(level))
+        throw new TypeError('Unknown console log level');
       return level;
     });
     return { filter, levels: normalized, limit };
@@ -152,8 +167,12 @@
       outputBytes(image.buffer, image.byteOffset, image.byteLength);
       return;
     }
-    if (!image || !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(image.mimeType) ||
-        typeof image.data !== 'string' || image.data.length === 0) {
+    if (
+      !image ||
+      !['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(image.mimeType) ||
+      typeof image.data !== 'string' ||
+      image.data.length === 0
+    ) {
       throw new TypeError('Expected image bytes or an image with base64 data and a MIME type');
     }
     emit('image', image.data, image.mimeType);
@@ -161,27 +180,57 @@
 
   function tab(id) {
     return Object.freeze({
-      id,
+      id: String(id),
       ...documentApi(id),
-      goto: (url) => rpc({ op: 'tab.goto', tabId: id, url: text(url, 'URL') }),
+      async goto(url) {
+        await rpc({ op: 'tab.goto', tabId: id, url: text(url, 'URL') });
+      },
+      async markHandoff() {
+        await rpc({ op: 'tab.mark', tabId: id, mark: 'handoff' });
+      },
+      async markDeliverable() {
+        await rpc({ op: 'tab.mark', tabId: id, mark: 'deliverable' });
+      },
       url: () => rpc({ op: 'tab.url', tabId: id }),
       title: () => rpc({ op: 'tab.title', tabId: id }),
-      close: () => rpc({ op: 'tab.close', tabId: id }),
-      reload: () => rpc({ op: 'tab.reload', tabId: id }),
-      back: () => rpc({ op: 'tab.back', tabId: id }),
-      forward: () => rpc({ op: 'tab.forward', tabId: id }),
-      waitForURL: (url, options) => rpc({
-        op: 'tab.waitForURL', tabId: id, url: text(url, 'URL'), timeoutMs: timeout(options),
-      }),
-      waitForLoadState: (options) => rpc({
-        op: 'tab.waitForLoadState', tabId: id, timeoutMs: timeout(options),
-      }),
+      async close() {
+        await rpc({ op: 'tab.close', tabId: id });
+      },
+      async reload() {
+        await rpc({ op: 'tab.reload', tabId: id });
+      },
+      async back() {
+        await rpc({ op: 'tab.back', tabId: id });
+      },
+      async forward() {
+        await rpc({ op: 'tab.forward', tabId: id });
+      },
+      waitForURL: (url, options) =>
+        rpc({
+          op: 'tab.waitForURL',
+          tabId: id,
+          url: text(url, 'URL'),
+          timeoutMs: timeout(options),
+        }),
+      waitForLoadState: (options) =>
+        rpc({
+          op: 'tab.waitForLoadState',
+          tabId: id,
+          timeoutMs: timeout(options),
+        }),
       getJsDialog: async () => dialogHandle(id, await rpc({ op: 'tab.getJsDialog', tabId: id })),
-      waitForJsDialog: async (options) => dialogHandle(id, await rpc({
-        op: 'tab.waitForJsDialog', tabId: id, timeoutMs: timeout(options),
-      })),
+      waitForJsDialog: async (options) =>
+        dialogHandle(
+          id,
+          await rpc({
+            op: 'tab.waitForJsDialog',
+            tabId: id,
+            timeoutMs: timeout(options),
+          }),
+        ),
       dev: Object.freeze({
-        logs: (options) => rpc({ op: 'tab.dev.logs', tabId: id, options: consoleLogOptions(options) }),
+        logs: (options) =>
+          rpc({ op: 'tab.dev.logs', tabId: id, options: consoleLogOptions(options) }),
       }),
       frames: Object.freeze({
         list: () => rpc({ op: 'frames.list', tabId: id }),
@@ -190,40 +239,75 @@
           return Object.freeze({ documentId, ...documentApi(id, documentId) });
         },
       }),
-      screenshot: async (options) => decodeImage(await rpc({ op: 'tab.screenshot', tabId: id, options: screenshot(options) })),
-      clickAt: (x, y) => rpc({ op: 'tab.clickAt', tabId: id, x: number(x, 'x'), y: number(y, 'y') }),
-      scrollAt: (x, y, deltaX, deltaY) => rpc({
-        op: 'tab.scrollAt', tabId: id, x: number(x, 'x'), y: number(y, 'y'),
-        deltaX: number(deltaX, 'deltaX'), deltaY: number(deltaY, 'deltaY'),
-      }),
+      screenshot: async (options) =>
+        decodeImage(await rpc({ op: 'tab.screenshot', tabId: id, options: screenshot(options) })),
+      clickAt: (x, y) =>
+        rpc({ op: 'tab.clickAt', tabId: id, x: number(x, 'x'), y: number(y, 'y') }),
+      scrollAt: (x, y, deltaX, deltaY) =>
+        rpc({
+          op: 'tab.scrollAt',
+          tabId: id,
+          x: number(x, 'x'),
+          y: number(y, 'y'),
+          deltaX: number(deltaX, 'deltaX'),
+          deltaY: number(deltaY, 'deltaY'),
+        }),
     });
   }
 
   const tabs = Object.freeze({
     list: () => rpc({ op: 'tabs.list' }),
+    content: (options) => {
+      const { urls, contentType } = options;
+      if (
+        !Array.isArray(urls) ||
+        !urls.every((url) => typeof url === 'string') ||
+        !['text', 'html', 'domSnapshot'].includes(contentType)
+      )
+        throw new TypeError('Expected URLs and a text, html or domSnapshot content type');
+      return rpc({ op: 'tabs.content', urls, contentType, timeoutMs: timeout(options) });
+    },
     selected: async () => {
       const id = await rpc({ op: 'tabs.selected' });
-      return id === null ? null : tab(id);
+      return id == null ? undefined : tab(id);
     },
     get: async (id) => {
-      if (!Number.isSafeInteger(id) || id < 0) throw new TypeError('Tab ID must be a nonnegative integer');
-      await rpc({ op: 'tab.get', tabId: id });
-      return tab(id);
+      if (typeof id !== 'string' || !/^[0-9]+$/.test(id))
+        throw new TypeError('Expected a tab ID from browser.tabs.list()');
+      const tabId = Number(id);
+      await rpc({ op: 'tab.get', tabId });
+      return tab(tabId);
     },
-    new: async (url) => tab(await rpc({ op: 'tabs.new', url: url === undefined ? undefined : text(url, 'URL') })),
+    new: async (url) =>
+      tab(await rpc({ op: 'tabs.new', url: url === undefined ? undefined : text(url, 'URL') })),
   });
 
   Object.defineProperties(globalThis, {
-    browser: { value: Object.freeze({ tabs }) },
-    nodeRepl: { value: Object.freeze({
-      write(value) {
-        const json = stringify(value, null, 2);
-        const output = typeof value === 'string' ? value : json ?? String(value);
-        const structured = value !== null && typeof value === 'object' && !Array.isArray(value) ? json : '';
-        emit('text', output, structured ?? '');
-      },
-      emitImage,
-    }) },
+    browser: {
+      value: Object.freeze({
+        browserId,
+        tabs,
+        async nameSession(name) {
+          await rpc({ op: 'session.name', name: text(name, 'Session name') });
+        },
+        user: Object.freeze({
+          openTabs: () => rpc({ op: 'user.openTabs' }),
+          claimTab: async (selection) => tab(await rpc({ op: 'user.claimTab', tab: selection })),
+        }),
+      }),
+    },
+    nodeRepl: {
+      value: Object.freeze({
+        write(value) {
+          const json = stringify(value, null, 2);
+          const output = typeof value === 'string' ? value : (json ?? String(value));
+          const structured =
+            value !== null && typeof value === 'object' && !Array.isArray(value) ? json : '';
+          emit('text', output, structured ?? '');
+        },
+        emitImage,
+      }),
+    },
   });
 
   return {
@@ -240,6 +324,8 @@
         action.resolve(reply.value);
       }
     },
-    clear() { calls.clear(); },
+    clear() {
+      calls.clear();
+    },
   };
-}
+};

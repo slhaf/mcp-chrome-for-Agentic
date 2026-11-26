@@ -1,4 +1,5 @@
 import { runBrowserCall } from './browser-ops';
+import { LeaseTabs } from './lease-tabs';
 import { BrowserDevTools } from './devtools';
 import {
   BrowserError,
@@ -16,6 +17,9 @@ const busy = () =>
   new BrowserError('browser_busy', 'The browser already has an active lease or operation.');
 
 interface Owner {
+  endpointId: string;
+  agentId?: string;
+  browserId: string;
   send(message: object): void;
 }
 
@@ -30,6 +34,8 @@ interface Lease {
   name: string;
   owner: Owner;
   devtools: BrowserDevTools;
+  tabs: LeaseTabs;
+  displayName?: string;
   idleMs: number;
   expiresAt: number;
   timer?: ReturnType<typeof setTimeout>;
@@ -48,6 +54,10 @@ export class BrowserLease {
 
   get busy(): boolean {
     return this.lease !== undefined;
+  }
+
+  get displayName() {
+    return this.lease?.displayName;
   }
 
   async init() {
@@ -87,7 +97,12 @@ export class BrowserLease {
   private async startWorker(lease: Lease) {
     await this.ensureOffscreen();
     if (lease.stopping) throw expired();
-    await this.ask({ to: 'agentic-offscreen', type: 'start', leaseId: lease.id });
+    await this.ask({
+      to: 'agentic-offscreen',
+      type: 'start',
+      leaseId: lease.id,
+      browserId: lease.owner.browserId,
+    });
   }
 
   private async stopWorker(lease: Lease) {
@@ -122,7 +137,7 @@ export class BrowserLease {
     if (this.lease?.owner === owner) void this.end(this.lease);
   }
 
-  private end(lease: Lease): Promise<void> {
+  private end(lease: Lease, explicitRelease = false): Promise<void> {
     if (lease.stopping) return lease.stopping;
     lease.run?.cancellation.abort(expired());
     clearTimeout(lease.timer);
@@ -138,10 +153,14 @@ export class BrowserLease {
         }
       } finally {
         await Promise.allSettled(lease.run?.operations ?? []);
-        await lease.devtools.close();
-        this.lease = undefined;
-        lease.owner.send({ type: 'leaseEnded', leaseId: lease.id });
-        this.onChange();
+        try {
+          await lease.devtools.close();
+          await lease.tabs.finish(explicitRelease);
+        } finally {
+          this.lease = undefined;
+          lease.owner.send({ type: 'leaseEnded', leaseId: lease.id });
+          this.onChange();
+        }
       }
     })();
     return lease.stopping;
@@ -168,11 +187,12 @@ export class BrowserLease {
         name: request.name,
         owner,
         devtools: new BrowserDevTools(),
+        tabs: new LeaseTabs(owner.endpointId, owner.agentId!, request.name),
         idleMs: request.idleTimeoutSeconds * 1000,
         expiresAt: 0,
       };
       this.lease = newLease;
-      newLease.starting = this.startWorker(newLease);
+      newLease.starting = Promise.all([this.startWorker(newLease), newLease.tabs.restore()]);
       this.onChange();
       try {
         await newLease.starting;
@@ -189,7 +209,7 @@ export class BrowserLease {
     if (!lease || lease.stopping || lease.owner !== owner || lease.id !== request.leaseId)
       throw expired();
     if (request.type === 'release') {
-      await this.end(lease);
+      await this.end(lease, true);
       return { released: true };
     }
     if (lease.run || lease.starting || lease.resetting) throw busy();
@@ -222,6 +242,7 @@ export class BrowserLease {
       const result = await this.ask<ReplResult>({
         to: 'agentic-offscreen',
         type: 'eval',
+        browserId: owner.browserId,
         leaseId: lease.id,
         runId: run.id,
         code: request.code,
@@ -250,7 +271,14 @@ export class BrowserLease {
     ) {
       return Promise.resolve({ error: errorDetails(expired()) });
     }
-    const operation = runBrowserCall(message.call, lease.devtools, run.cancellation.signal);
+    const call = message.call;
+    const operation =
+      call.op === 'session.name'
+        ? Promise.resolve().then(() => {
+            lease.displayName = call.name;
+            this.onChange();
+          })
+        : runBrowserCall(call, lease.devtools, run.cancellation.signal, lease.tabs);
     run.operations.add(operation);
     return operation
       .then(

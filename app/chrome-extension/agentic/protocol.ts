@@ -1,3 +1,4 @@
+import type { UserTab } from './lease-tabs';
 import type { ConsoleLogOptions } from './console-logs';
 
 export const SETTINGS_KEY = 'agenticBrowserSettings';
@@ -105,7 +106,16 @@ export type PageCall = PageScope &
 
 export type BrowserCall =
   | PageCall
-  | { op: 'tabs.list' | 'tabs.selected' }
+  | { op: 'tabs.list' | 'tabs.selected' | 'user.openTabs' }
+  | { op: 'user.claimTab'; tab: string | UserTab }
+  | { op: 'session.name'; name: string }
+  | { op: 'tab.mark'; tabId: number; mark: 'handoff' | 'deliverable' }
+  | {
+      op: 'tabs.content';
+      urls: string[];
+      contentType: 'text' | 'html' | 'domSnapshot';
+      timeoutMs: number;
+    }
   | { op: 'tabs.new'; url?: string }
   | {
       op:
@@ -132,8 +142,8 @@ export type BrowserCall =
   | { op: 'tab.scrollAt'; tabId: number; x: number; y: number; deltaX: number; deltaY: number };
 
 export type OffscreenRequest = { to: 'agentic-offscreen'; leaseId: string } & (
-  | { type: 'eval'; runId: string; code: string; timeoutMs: number }
-  | { type: 'start' }
+  | { type: 'eval'; browserId: string; runId: string; code: string; timeoutMs: number }
+  | { type: 'start'; browserId: string }
   | { type: 'stop' }
 );
 

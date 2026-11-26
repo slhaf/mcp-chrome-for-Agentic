@@ -36,8 +36,8 @@ function stop(target: Kernel, error: BrowserError) {
   }
 }
 
-function start(leaseId: string): Kernel {
-  const worker = new ReplWorker();
+function start(leaseId: string, browserId: string): Kernel {
+  const worker = new ReplWorker({ name: browserId });
   let finishStartup!: Kernel['finishStartup'];
   const ready = new Promise<void>((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -116,7 +116,7 @@ async function handle(message: OffscreenRequest, sendResponse: (reply: Reply<unk
     return;
   }
   const startedAt = Date.now();
-  const target = (kernel ??= start(message.leaseId));
+  const target = (kernel ??= start(message.leaseId, message.browserId));
   if (target.leaseId !== message.leaseId)
     throw new BrowserError('browser_busy', 'The browser REPL already has an active lease.');
   await target.ready;

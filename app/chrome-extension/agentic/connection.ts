@@ -42,6 +42,8 @@ function parseRequest(message: Record<string, unknown>): LeaseRequest | undefine
 }
 
 interface Peer {
+  endpointId: string;
+  browserId: string;
   socket: WebSocket;
   send(message: object | string): void;
   welcomeTimer?: ReturnType<typeof setTimeout>;
@@ -73,6 +75,8 @@ export class AgentConnection {
       return;
     }
     const peer: Peer = {
+      endpointId: this.endpoint.id,
+      browserId: this.browser.browserId,
       socket,
       awaitingPong: false,
       send: (message) => {
