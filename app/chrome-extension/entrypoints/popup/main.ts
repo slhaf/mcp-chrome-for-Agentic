@@ -6,6 +6,7 @@ import {
   localize,
   overallState,
   message,
+  normalizeWebSocketEndpoint,
   showStatus,
   type Endpoint,
   type BrowserSettings,
@@ -73,29 +74,18 @@ function addConnection(pairing: Endpoint, focus = false) {
 function validate(input: HTMLInputElement): boolean {
   let issue = '';
   if (!input.value.trim()) {
-    issue =
-      input === browserName
-        ? 'browserNameRequired'
-        : input.hasAttribute('data-token')
-          ? 'tokenRequired'
-          : 'endpointRequired';
-  } else if (input.hasAttribute('data-url')) {
-    try {
-      const endpoint = new URL(input.value.trim());
-      if (
-        !['ws:', 'wss:'].includes(endpoint.protocol) ||
-        endpoint.username ||
-        endpoint.password ||
-        endpoint.href.includes('#')
-      ) {
-        issue = 'endpointInvalid';
-      }
-    } catch {
-      issue = 'endpointInvalid';
-    }
+    issue = input === browserName ? 'browserNameRequired' : 'tokenRequired';
   }
   input.setCustomValidity(issue ? message(issue) : '');
   return !issue;
+}
+
+function validateEndpoint(input: HTMLInputElement): string | undefined {
+  const endpoint = normalizeWebSocketEndpoint(input.value);
+  input.setCustomValidity(
+    endpoint ? '' : message(input.value.trim() ? 'endpointInvalid' : 'endpointRequired'),
+  );
+  return endpoint;
 }
 
 async function initialize() {
@@ -133,14 +123,22 @@ form.addEventListener('submit', async (event) => {
     return;
   }
   const agents: Endpoint[] = [];
+  const endpoints = new Set<string>();
   for (const row of connectionRows()) {
     const url = row.querySelector<HTMLInputElement>('[data-url]')!;
     const token = row.querySelector<HTMLInputElement>('[data-token]')!;
-    if (!validate(url) || !validate(token)) {
+    const normalizedUrl = validateEndpoint(url);
+    if (!normalizedUrl || !validate(token)) {
       form.reportValidity();
       return;
     }
-    agents.push({ id: row.dataset.pairingId!, url: url.value.trim(), token: token.value.trim() });
+    if (endpoints.has(normalizedUrl)) {
+      saveStatus.textContent = message('endpointDuplicate');
+      url.focus();
+      return;
+    }
+    endpoints.add(normalizedUrl);
+    agents.push({ id: row.dataset.pairingId!, url: normalizedUrl, token: token.value.trim() });
   }
   save.disabled = true;
   saveStatus.textContent = '';

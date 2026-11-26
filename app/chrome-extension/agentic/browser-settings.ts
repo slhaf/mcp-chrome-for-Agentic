@@ -4,6 +4,23 @@ export { SETTINGS_KEY, STATUS_KEY } from './protocol';
 export type { BrowserSettings, Endpoint } from './protocol';
 export const defaultBrowserName = 'Agentic Browser';
 
+export function normalizeWebSocketEndpoint(value: string): string | undefined {
+  try {
+    const endpoint = new URL(value.trim());
+    if (
+      !['ws:', 'wss:'].includes(endpoint.protocol) ||
+      endpoint.username ||
+      endpoint.password ||
+      endpoint.href.includes('#')
+    ) {
+      return;
+    }
+    return endpoint.href;
+  } catch {
+    return;
+  }
+}
+
 export interface BrowserStatus {
   busy: boolean;
   agents: Record<string, EndpointStatus>;

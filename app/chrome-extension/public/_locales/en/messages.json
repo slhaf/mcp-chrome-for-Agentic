@@ -56,6 +56,12 @@
   "endpointInvalid": {
     "message": "Enter a ws:// or wss:// address without credentials or a fragment."
   },
+  "endpointDuplicate": {
+    "message": "This WebSocket address is already used above. Remove this connection or change its address."
+  },
+  "endpointDuplicateStored": {
+    "message": "This address duplicates an earlier connection. Remove this connection or change its address."
+  },
   "connecting": {
     "message": "Connecting"
   },

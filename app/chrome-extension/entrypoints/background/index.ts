@@ -1,6 +1,7 @@
 import { defineBackground } from 'wxt/utils/define-background';
 import { AgentConnection } from '../../agentic/connection';
 import { BrowserLease } from '../../agentic/lease';
+import { normalizeWebSocketEndpoint } from '../../agentic/browser-settings';
 import {
   SETTINGS_KEY,
   STATUS_KEY,
@@ -12,10 +13,17 @@ const KEEP_CONNECTED = 'agentic-browser-connect';
 
 export default defineBackground(() => {
   const connections = new Map<string, AgentConnection>();
+  let duplicateEndpointIds = new Set<string>();
   const updateStatus = () => {
     const agents = Object.fromEntries(
       Array.from(connections, ([id, connection]) => [id, connection.status]),
     );
+    for (const id of duplicateEndpointIds) {
+      agents[id] = {
+        state: 'offline',
+        error: chrome.i18n.getMessage('endpointDuplicateStored'),
+      };
+    }
     void chrome.storage.session.set({ [STATUS_KEY]: { busy: lease.busy, agents } });
   };
   const lease = new BrowserLease(() => {
@@ -43,8 +51,20 @@ export default defineBackground(() => {
         const browserId = settings.browserId || crypto.randomUUID();
         if (!settings.browserId)
           await chrome.storage.local.set({ [SETTINGS_KEY]: { ...settings, browserId } });
+        const seenEndpoints = new Set<string>();
+        duplicateEndpointIds = new Set<string>();
+        const activeEndpoints = settings.agents.filter((endpoint) => {
+          const normalized = normalizeWebSocketEndpoint(endpoint.url);
+          if (!normalized) return true;
+          if (seenEndpoints.has(normalized)) {
+            duplicateEndpointIds.add(endpoint.id);
+            return false;
+          }
+          seenEndpoints.add(normalized);
+          return true;
+        });
         for (const [id, connection] of connections) {
-          const endpoint = settings.agents.find((item) => item.id === id);
+          const endpoint = activeEndpoints.find((item) => item.id === id);
           if (
             !endpoint ||
             endpoint.url !== connection.endpoint.url ||
@@ -56,7 +76,7 @@ export default defineBackground(() => {
             connections.delete(id);
           }
         }
-        for (const endpoint of settings.agents) {
+        for (const endpoint of activeEndpoints) {
           let connection = connections.get(endpoint.id);
           if (!connection) {
             connection = new AgentConnection(

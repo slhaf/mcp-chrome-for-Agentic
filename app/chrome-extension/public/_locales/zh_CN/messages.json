@@ -56,6 +56,12 @@
   "endpointInvalid": {
     "message": "请输入以 ws:// 或 wss:// 开头的地址，地址中请勿附带凭据或片段。"
   },
+  "endpointDuplicate": {
+    "message": "此 WebSocket 地址已在上方使用。请移除此连接或修改地址。"
+  },
+  "endpointDuplicateStored": {
+    "message": "此地址与较早的连接重复。请移除此连接或修改地址。"
+  },
   "connecting": {
     "message": "连接中"
   },
