@@ -68,11 +68,10 @@ export async function applyPendingViewport(
   signal: AbortSignal,
 ) {
   const state = sessions.get(devtools);
-  const pending = state?.pending;
-  if (pending) {
-    await resize(devtools, tabId, pending, signal);
-    if (state.pending === pending) delete state.pending;
-  }
+  if (!state?.pending) return;
+  const pending = state.pending;
+  delete state.pending;
+  await resize(devtools, tabId, pending, signal);
 }
 
 export async function closeCapabilities(devtools: BrowserDevTools) {

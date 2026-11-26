@@ -67,6 +67,7 @@ async function frameWebMcp(request: FrameOp): Promise<FrameReply> {
       !context ||
       typeof context.getTools !== 'function' ||
       typeof context.executeTool !== 'function' ||
+      ![1, 2].includes(context.executeTool.length) ||
       globalThis.origin === 'null'
     )
       return request.action === 'discover' ? { registrations: [] } : { error: stale };
@@ -147,15 +148,12 @@ async function frameWebMcp(request: FrameOp): Promise<FrameReply> {
     const current = tools.find((tool) => tool.name === name);
     if (!current || JSON.stringify(describe(current)) !== handle.descriptor)
       return { error: stale };
-    const arity = context.executeTool.length;
-    if (arity !== 1 && arity !== 2)
-      return { error: 'Unsupported native WebMCP executeTool signature.' };
     const signal =
       request.timeoutMs === undefined
         ? controller!.signal
         : AbortSignal.any([controller!.signal, AbortSignal.timeout(request.timeoutMs)]);
     signal.throwIfAborted();
-    const input = arity === 2 ? JSON.stringify(request.input) : request.input;
+    const input = context.executeTool.length === 2 ? JSON.stringify(request.input) : request.input;
     return { result: await context.executeTool(handle.native, input, { signal }) };
   } catch (error) {
     if (
