@@ -418,6 +418,7 @@ export async function captureTab(
   root: Target,
   options: ScreenshotOptions | undefined,
   signal: AbortSignal,
+  format: 'png' | 'jpeg' = 'jpeg',
 ): Promise<Image> {
   let clip = options?.clip;
   if (!clip && options?.fullPage) {
@@ -434,7 +435,7 @@ export async function captureTab(
     root,
     'Page.captureScreenshot',
     {
-      format: 'png',
+      format,
       fromSurface: true,
       ...(clip ? { clip: { ...clip, scale: 1 }, captureBeyondViewport: true } : {}),
     },
@@ -446,7 +447,7 @@ export async function captureTab(
       'The screenshot exceeds the WebSocket limit. Use a smaller clip.',
     );
   }
-  return { mimeType: 'image/png', data: result.data };
+  return { mimeType: `image/${format}`, data: result.data };
 }
 
 export async function clickAt(root: Target, x: number, y: number): Promise<null> {
