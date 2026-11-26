@@ -253,6 +253,8 @@ export async function runBrowserCall(
         call.text,
         signal,
       );
+    case 'tab.dev.logs':
+      return (await devtools.open(call.tabId, signal)).consoleLogs(call.options, signal);
     case 'tab.waitForURL': {
       const url = new URL(call.url).href;
       return waitFor(

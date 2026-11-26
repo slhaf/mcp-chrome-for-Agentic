@@ -1,3 +1,5 @@
+import type { ConsoleLogOptions } from './console-logs';
+
 export const SETTINGS_KEY = 'agenticBrowserSettings';
 export const STATUS_KEY = 'agenticBrowserStatus';
 export const API_VERSION = 1;
@@ -123,6 +125,7 @@ export type BrowserCall =
   | { op: 'tab.waitForLoadState'; tabId: number; timeoutMs: number }
   | { op: 'tab.waitForJsDialog'; tabId: number; timeoutMs: number }
   | { op: 'tab.handleJsDialog'; tabId: number; id: string; accept: boolean; text?: string }
+  | { op: 'tab.dev.logs'; tabId: number; options: ConsoleLogOptions }
   | { op: 'frames.get'; tabId: number; documentId: string }
   | { op: 'tab.screenshot'; tabId: number; options?: ScreenshotOptions }
   | { op: 'tab.clickAt'; tabId: number; x: number; y: number }

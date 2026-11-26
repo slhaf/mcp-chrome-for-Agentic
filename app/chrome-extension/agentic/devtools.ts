@@ -1,3 +1,4 @@
+import { ConsoleLogBuffer, type ConsoleLogOptions } from './console-logs';
 import {
   BrowserError,
   MAX_WIRE_BYTES,
@@ -36,7 +37,8 @@ class DebuggerTab {
   private readonly contexts = new Map<string, Map<string, ExecutionContext>>();
   private readonly pendingChildren = new Set<Promise<void>>();
   private childSessionsUnavailable = false;
-  private runtime?: Promise<void>;
+  private readonly runtime: Promise<void>;
+  private readonly logs = new ConsoleLogBuffer();
   private attached = false;
   private queue = Promise.resolve();
   private handlingDialog?: string;
@@ -55,6 +57,8 @@ class DebuggerTab {
     this.ready = this.attachment.then(() =>
       send(this.target, 'Page.enable', {}, this.lifetime.signal),
     );
+    this.runtime = this.ready.then(() => this.enableRuntime(this.target));
+    void this.runtime.catch(() => {});
   }
 
   private readonly onDetach = (source: Target) => {
@@ -145,6 +149,8 @@ class DebuggerTab {
         })
         .finally(() => this.pendingChildren.delete(task));
       this.pendingChildren.add(task);
+    } else {
+      this.logs.receive(method, params);
     }
   };
 
@@ -229,7 +235,6 @@ class DebuggerTab {
   }
 
   async documentContext(marker: string, signal: AbortSignal) {
-    this.runtime ??= this.enableRuntime(this.target);
     await waitForSignal(this.runtime, signal);
     const expression = `globalThis[${JSON.stringify(marker)}] === true`;
     const sightings = new Set<string>();
@@ -276,6 +281,13 @@ class DebuggerTab {
         ? 'The frame execution context is unavailable. Cross-site evaluation requires Chrome 125 or later.'
         : 'The selected document changed before evaluation could start.',
     );
+  }
+
+  async consoleLogs(options: ConsoleLogOptions, signal: AbortSignal) {
+    await waitForSignal(this.runtime, signal);
+    while (this.pendingChildren.size)
+      await waitForSignal(Promise.all([...this.pendingChildren]), signal);
+    return this.logs.read(options);
   }
 }
 

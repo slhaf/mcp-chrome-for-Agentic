@@ -142,6 +142,23 @@ const sdk = String.raw`(send, emit) => {
     });
   }
 
+  function consoleLogOptions(options = {}) {
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new TypeError('Console log options must be an object');
+    }
+    const { filter, levels, limit = 100 } = options;
+    if (filter !== undefined && typeof filter !== 'string') throw new TypeError('filter must be a string');
+    if (!Number.isSafeInteger(limit) || limit < 1) throw new TypeError('limit must be a positive integer');
+    if (levels === undefined) return { filter, limit };
+    if (!Array.isArray(levels) || levels.length === 0) throw new TypeError('levels must be a nonempty array');
+    const normalized = Array.from(levels, (level) => {
+      if (level === 'warning') return 'warn';
+      if (!['debug', 'info', 'log', 'warn', 'error'].includes(level)) throw new TypeError('Unknown console log level');
+      return level;
+    });
+    return { filter, levels: normalized, limit };
+  }
+
   function tab(id) {
     return Object.freeze({
       id,
@@ -163,6 +180,9 @@ const sdk = String.raw`(send, emit) => {
       waitForJsDialog: async (options) => dialogHandle(id, await rpc({
         op: 'tab.waitForJsDialog', tabId: id, timeoutMs: timeout(options),
       })),
+      dev: Object.freeze({
+        logs: (options) => rpc({ op: 'tab.dev.logs', tabId: id, options: consoleLogOptions(options) }),
+      }),
       frames: Object.freeze({
         list: () => rpc({ op: 'frames.list', tabId: id }),
         get: async (documentId) => {
