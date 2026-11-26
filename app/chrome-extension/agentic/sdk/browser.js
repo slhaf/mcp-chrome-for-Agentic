@@ -1,8 +1,7 @@
-(send, emit, fromBase64, outputBytes, browserId, makeInput, makeCapabilities) => {
+(send, emit, fromBase64, outputBytes, browserId, makeInput, makeCapabilities, makePlaywright) => {
   const calls = new Map();
   const stringify = JSON.stringify;
   const parse = JSON.parse;
-  const functionSource = Function.prototype.toString;
   let sequence = 0;
 
   function rpc(request) {
@@ -53,71 +52,6 @@
       throw new TypeError('Clip coordinates must be nonnegative with positive dimensions');
     }
     return { clip: { x, y, width, height } };
-  }
-
-  function locator(scope, target) {
-    const query = (type, params) =>
-      rpc({ op: 'element.query', ...scope, target, query: { type, ...params } });
-    return Object.freeze({
-      click: () => rpc({ op: 'element.click', ...scope, target }),
-      fill: (value) => {
-        if (typeof value !== 'string') throw new TypeError('Value must be a string');
-        return rpc({ op: 'element.fill', ...scope, target, value });
-      },
-      press: (key) => rpc({ op: 'element.press', ...scope, target, value: text(key, 'Key') }),
-      nth: (index) => {
-        if (!Number.isSafeInteger(index) || index < 0)
-          throw new TypeError('Index must be a nonnegative integer');
-        return locator(scope, { ...target, index });
-      },
-      count: () => query('count'),
-      textContent: () => query('textContent'),
-      innerText: () => query('innerText'),
-      getAttribute: (name) => query('getAttribute', { name: text(name, 'Attribute name') }),
-      isVisible: () => query('isVisible'),
-      isEnabled: () => query('isEnabled'),
-      setChecked: (checked) => {
-        if (typeof checked !== 'boolean') throw new TypeError('Checked state must be a boolean');
-        return query('setChecked', { checked });
-      },
-      selectOption: (value) => {
-        const values = Array.isArray(value) ? value : [value];
-        if (!values.every((item) => typeof item === 'string'))
-          throw new TypeError('Option values must be strings');
-        return query('selectOption', { values });
-      },
-      waitFor: (options) => {
-        const state = options?.state ?? 'visible';
-        if (!['attached', 'detached', 'visible', 'hidden', 'actionable'].includes(state)) {
-          throw new TypeError('Unknown locator wait state');
-        }
-        return rpc({ op: 'element.wait', ...scope, target, state, timeoutMs: timeout(options) });
-      },
-      screenshot: async () =>
-        decodeImage(await rpc({ op: 'element.screenshot', ...scope, target })),
-    });
-  }
-
-  function documentApi(tabId, documentId) {
-    const scope = { tabId, documentId };
-    return {
-      domSnapshot: () => rpc({ op: 'tab.snapshot', ...scope }),
-      locator: (selector) => locator(scope, { selector: text(selector, 'Selector') }),
-      ref: (ref) => locator(scope, { ref: text(ref, 'Reference') }),
-      getByRole: (role, options) =>
-        locator(scope, {
-          role: text(role, 'Role'),
-          name: options?.name === undefined ? undefined : text(options.name, 'Accessible name'),
-        }),
-      getByText: (value) => locator(scope, { text: text(value, 'Text') }),
-      getByLabel: (value) => locator(scope, { label: text(value, 'Label') }),
-      evaluate: (fn, arg) => {
-        if (typeof fn !== 'function') throw new TypeError('evaluate requires a function');
-        const argument = stringify(arg) ?? 'undefined';
-        const expression = '(' + functionSource.call(fn) + ')(' + argument + ')';
-        return rpc({ op: 'page.evaluate', ...scope, expression });
-      },
-    };
   }
 
   function dialogHandle(tabId, dialog) {
@@ -179,14 +113,15 @@
   }
 
   function write(value) {
-          const json = stringify(value, null, 2);
-          const output = typeof value === 'string' ? value : (json ?? String(value));
-          const structured =
-            value !== null && typeof value === 'object' && !Array.isArray(value) ? json : '';
-          emit('text', output, structured ?? '');
+    const json = stringify(value, null, 2);
+    const output = typeof value === 'string' ? value : (json ?? String(value));
+    const structured =
+      value !== null && typeof value === 'object' && !Array.isArray(value) ? json : '';
+    emit('text', output, structured ?? '');
   }
 
   const capabilities = makeCapabilities(rpc);
+  const playwrightApi = makePlaywright(rpc, decodeImage);
   const inputApi = makeInput(rpc, emitImage, write, decodeImage);
 
   function tab(id) {
@@ -194,7 +129,7 @@
       id: String(id),
       ...inputApi(id),
       capabilities: capabilities.tab(id),
-      ...documentApi(id),
+      playwright: playwrightApi(id),
       async goto(url) {
         await rpc({ op: 'tab.goto', tabId: id, url: text(url, 'URL') });
       },
@@ -204,8 +139,8 @@
       async markDeliverable() {
         await rpc({ op: 'tab.mark', tabId: id, mark: 'deliverable' });
       },
-      url: () => rpc({ op: 'tab.url', tabId: id }),
-      title: () => rpc({ op: 'tab.title', tabId: id }),
+      url: async () => (await rpc({ op: 'tab.url', tabId: id })) ?? undefined,
+      title: async () => (await rpc({ op: 'tab.title', tabId: id })) ?? undefined,
       async close() {
         await rpc({ op: 'tab.close', tabId: id });
       },
@@ -218,19 +153,6 @@
       async forward() {
         await rpc({ op: 'tab.forward', tabId: id });
       },
-      waitForURL: (url, options) =>
-        rpc({
-          op: 'tab.waitForURL',
-          tabId: id,
-          url: text(url, 'URL'),
-          timeoutMs: timeout(options),
-        }),
-      waitForLoadState: (options) =>
-        rpc({
-          op: 'tab.waitForLoadState',
-          tabId: id,
-          timeoutMs: timeout(options),
-        }),
       getJsDialog: async () => dialogHandle(id, await rpc({ op: 'tab.getJsDialog', tabId: id })),
       waitForJsDialog: async (options) =>
         dialogHandle(
@@ -245,26 +167,8 @@
         logs: (options) =>
           rpc({ op: 'tab.dev.logs', tabId: id, options: consoleLogOptions(options) }),
       }),
-      frames: Object.freeze({
-        list: () => rpc({ op: 'frames.list', tabId: id }),
-        get: async (documentId) => {
-          await rpc({ op: 'frames.get', tabId: id, documentId: text(documentId, 'Document ID') });
-          return Object.freeze({ documentId, ...documentApi(id, documentId) });
-        },
-      }),
       screenshot: async (options) =>
         decodeImage(await rpc({ op: 'tab.screenshot', tabId: id, options: screenshot(options) })),
-      clickAt: (x, y) =>
-        rpc({ op: 'tab.clickAt', tabId: id, x: number(x, 'x'), y: number(y, 'y') }),
-      scrollAt: (x, y, deltaX, deltaY) =>
-        rpc({
-          op: 'tab.scrollAt',
-          tabId: id,
-          x: number(x, 'x'),
-          y: number(y, 'y'),
-          deltaX: number(deltaX, 'deltaX'),
-          deltaY: number(deltaY, 'deltaY'),
-        }),
     });
   }
 
@@ -291,8 +195,7 @@
       await rpc({ op: 'tab.get', tabId });
       return tab(tabId);
     },
-    new: async (url) =>
-      tab(await rpc({ op: 'tabs.new', url: url === undefined ? undefined : text(url, 'URL') })),
+    new: async () => tab(await rpc({ op: 'tabs.new' })),
   });
 
   Object.defineProperties(globalThis, {

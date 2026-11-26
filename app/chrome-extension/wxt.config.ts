@@ -1,6 +1,12 @@
 import { defineConfig } from 'wxt';
+import { playwrightAssets } from './agentic/playwright-build';
 
 export default defineConfig({
+  hooks: {
+    'build:publicAssets': (_wxt, files) => {
+      files.push(...playwrightAssets());
+    },
+  },
   manifest: {
     name: '__MSG_extensionName__',
     description: '__MSG_extensionDescription__',

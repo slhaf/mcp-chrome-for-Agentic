@@ -1,120 +1,9 @@
-import { captureTab, clickAt, evaluateDocument, scrollAt, type BrowserDevTools } from './devtools';
+import { captureTab, type BrowserDevTools } from './devtools';
 import { applyPendingViewport, runCapability } from './capabilities';
+import { runPlaywright } from './playwright';
 import { runInput } from './input';
 import type { LeaseTabs } from './lease-tabs';
-import {
-  BrowserError,
-  type BrowserCall,
-  type LocatorQuery,
-  type PageCall,
-  type PageScope,
-  type Rect,
-  type Reply,
-  type Target,
-} from './protocol';
-
-type DomCall = Extract<
-  PageCall,
-  { op: 'tab.snapshot' | 'element.click' | 'element.fill' | 'element.press' | 'element.query' }
->;
-
-interface PageHelpers extends Window {
-  __agenticDom: {
-    snapshot(documentId: string): string;
-    query(target: Target, query: LocatorQuery): unknown;
-  };
-  __agenticClick(target: Target): void;
-  __agenticFill(target: Target, value: string): void;
-  __agenticPress(target: Target, value: string): void;
-}
-
-interface ElementState {
-  attached: boolean;
-  visible: boolean;
-  enabled: boolean;
-}
-
-const DOM_HELPER = 'inject-scripts/accessibility-tree-helper.js';
-const ACTION_HELPERS = {
-  'element.click': 'inject-scripts/click-helper.js',
-  'element.fill': 'inject-scripts/fill-helper.js',
-  'element.press': 'inject-scripts/keyboard-helper.js',
-};
-
-async function currentDocument(scope: PageScope) {
-  const { tabId, documentId } = scope;
-  const frame = documentId
-    ? (await chrome.webNavigation.getAllFrames({ tabId }))?.find(
-        (candidate) => candidate.documentId === documentId,
-      )
-    : await chrome.webNavigation.getFrame({ tabId, frameId: 0 });
-  if (!frame?.documentId || frame.documentLifecycle !== 'active') {
-    throw new BrowserError(
-      'browser_page_error',
-      documentId
-        ? 'The frame document changed. List the frames again.'
-        : 'The tab has no active page.',
-    );
-  }
-  return frame;
-}
-
-async function operatePage(call: DomCall, signal: AbortSignal) {
-  const frame = await currentDocument(call);
-  const target = { tabId: call.tabId, documentIds: [frame.documentId] };
-  const files = [DOM_HELPER];
-  if (call.op !== 'tab.snapshot' && call.op !== 'element.query') {
-    files.push(ACTION_HELPERS[call.op]);
-  }
-  signal.throwIfAborted();
-  await chrome.scripting.executeScript({
-    target,
-    files,
-    world: 'ISOLATED',
-    injectImmediately: true,
-  });
-  signal.throwIfAborted();
-  const [execution] = await chrome.scripting.executeScript({
-    target,
-    world: 'ISOLATED',
-    injectImmediately: true,
-    args: [call, frame.documentId],
-    func: (operation: DomCall, documentId: string): Reply<unknown> => {
-      const page = window as unknown as PageHelpers;
-      try {
-        switch (operation.op) {
-          case 'tab.snapshot':
-            return { value: page.__agenticDom.snapshot(documentId) };
-          case 'element.query':
-            return { value: page.__agenticDom.query(operation.target, operation.query) };
-          case 'element.click':
-            page.__agenticClick(operation.target);
-            break;
-          case 'element.fill':
-            page.__agenticFill(operation.target, operation.value);
-            break;
-          case 'element.press':
-            page.__agenticPress(operation.target, operation.value);
-            break;
-        }
-        return { value: null };
-      } catch (error) {
-        return {
-          error: {
-            code: 'browser_page_error',
-            message: error instanceof Error ? error.message : String(error),
-          },
-        };
-      }
-    },
-  });
-  if (!execution?.result)
-    throw new BrowserError('browser_page_error', 'The page changed before the operation ran.');
-  if ('error' in execution.result) {
-    throw new BrowserError(execution.result.error.code, execution.result.error.message);
-  }
-  return execution.result.value;
-}
+import { BrowserError, type BrowserCall } from './protocol';
 
 function navigate(
   tabId: number,
@@ -185,24 +74,9 @@ function goto(devtools: BrowserDevTools, tabId: number, url: string, signal: Abo
   );
 }
 
-async function waitFor(
-  timeoutMs: number,
-  signal: AbortSignal,
-  ready: () => Promise<boolean>,
-  message: string,
-) {
-  const deadline = performance.now() + timeoutMs;
-  for (;;) {
-    signal.throwIfAborted();
-    if (await ready()) return null;
-    const remaining = deadline - performance.now();
-    if (remaining <= 0) throw new BrowserError('browser_wait_timeout', message);
-    await new Promise((resolve) => setTimeout(resolve, Math.min(100, remaining)));
-  }
-}
-
 async function readBackgroundPages(
   call: Extract<BrowserCall, { op: 'tabs.content' }>,
+  devtools: BrowserDevTools,
   signal: AbortSignal,
 ) {
   const results: { url: string; title: string | null; content: string | null }[] = [];
@@ -247,7 +121,13 @@ async function readBackgroundPages(
       title = page.result.title;
       const content =
         call.contentType === 'domSnapshot'
-          ? String(await operatePage({ op: 'tab.snapshot', tabId }, signal))
+          ? String(
+              await runPlaywright(
+                { op: 'playwright', tabId, method: 'domSnapshot' },
+                devtools,
+                signal,
+              ),
+            )
           : page.result.content;
       results.push({ url: resolvedUrl, title, content });
     } catch {
@@ -270,6 +150,10 @@ export async function runBrowserCall(
   switch (call.op) {
     case 'capability':
       return runCapability(call, devtools, signal, tabs);
+    case 'playwright':
+      if (['click', 'dblclick', 'press', 'setChecked'].includes(call.method))
+        return tabs.trackTargets(call.tabId, () => runPlaywright(call, devtools, signal));
+      return runPlaywright(call, devtools, signal);
     case 'input':
       if (['click', 'press', 'secondary'].includes(call.action))
         return tabs.trackTargets(call.tabId, () => runInput(call, devtools, signal));
@@ -289,23 +173,22 @@ export async function runBrowserCall(
       tabs.mark(call.tabId, call.mark);
       return null;
     case 'tabs.content':
-      return readBackgroundPages(call, signal);
+      return readBackgroundPages(call, devtools, signal);
     case 'tabs.new': {
       const tab = await chrome.tabs.create({ url: 'about:blank' });
       if (tab.id === undefined)
         throw new BrowserError('browser_runtime_error', 'Chrome did not return the new tab ID.');
       tabs.registerCreated(tab.id);
       await applyPendingViewport(devtools, tab.id, signal);
-      if (call.url !== undefined) await goto(devtools, tab.id, call.url, signal);
       return tab.id;
     }
     case 'tab.get':
       await chrome.tabs.get(call.tabId);
       return null;
     case 'tab.url':
-      return (await chrome.tabs.get(call.tabId)).url ?? '';
+      return (await chrome.tabs.get(call.tabId)).url ?? null;
     case 'tab.title':
-      return (await chrome.tabs.get(call.tabId)).title ?? '';
+      return (await chrome.tabs.get(call.tabId)).title ?? null;
     case 'tab.close':
       await devtools.pageAction(call.tabId, signal, () => chrome.tabs.remove(call.tabId));
       return null;
@@ -336,125 +219,9 @@ export async function runBrowserCall(
       );
     case 'tab.dev.logs':
       return (await devtools.open(call.tabId, signal)).consoleLogs(call.options, signal);
-    case 'tab.waitForURL': {
-      const url = new URL(call.url).href;
-      return waitFor(
-        call.timeoutMs,
-        signal,
-        async () => {
-          const tab = await chrome.tabs.get(call.tabId);
-          return tab.url === url && !tab.pendingUrl;
-        },
-        'The tab did not reach the requested URL.',
-      );
-    }
-    case 'tab.waitForLoadState':
-      return waitFor(
-        call.timeoutMs,
-        signal,
-        async () => {
-          const tab = await chrome.tabs.get(call.tabId);
-          return tab.status === 'complete' && !tab.pendingUrl;
-        },
-        'The tab did not finish loading.',
-      );
-    case 'frames.list': {
-      const frames = await chrome.webNavigation.getAllFrames({ tabId: call.tabId });
-      return (frames ?? [])
-        .filter((frame) => frame.documentLifecycle === 'active' && frame.documentId)
-        .map(({ frameId, parentFrameId, documentId, url }) => ({
-          frameId,
-          parentFrameId,
-          documentId,
-          url,
-        }));
-    }
-    case 'frames.get':
-      await currentDocument(call);
-      return null;
-    case 'page.evaluate': {
-      const frame = await currentDocument(call);
-      if (!frame.url.startsWith('https://') && !frame.url.startsWith('http://')) {
-        throw new BrowserError(
-          'browser_page_error',
-          'The selected document is not an HTTP or HTTPS page.',
-        );
-      }
-      return devtools.debuggerAction(call.tabId, signal, (session, active) =>
-        evaluateDocument(session, frame.documentId, call.expression, active),
-      );
-    }
     case 'tab.screenshot':
       return devtools.debuggerAction(call.tabId, signal, (session, active) =>
         captureTab(session.target, call.options, active),
       );
-    case 'tab.clickAt':
-      return devtools.debuggerAction(call.tabId, signal, (session) =>
-        clickAt(session.target, call.x, call.y),
-      );
-    case 'tab.scrollAt':
-      return devtools.debuggerAction(call.tabId, signal, (session, active) =>
-        scrollAt(session.target, call.x, call.y, call.deltaX, call.deltaY, active),
-      );
-    case 'element.screenshot': {
-      const frame = await currentDocument(call);
-      if (frame.parentFrameId !== -1) {
-        throw new BrowserError(
-          'browser_page_error',
-          'Element screenshots require the main document.',
-        );
-      }
-      return devtools.debuggerAction(call.tabId, signal, async (session, active) => {
-        const bounds = (await operatePage(
-          {
-            ...call,
-            documentId: frame.documentId,
-            op: 'element.query',
-            query: { type: 'bounds' },
-          },
-          active,
-        )) as Rect;
-        return captureTab(session.target, { clip: bounds }, active);
-      });
-    }
-    case 'element.wait':
-      return devtools.pageAction(call.tabId, signal, (active) =>
-        waitFor(
-          call.timeoutMs,
-          active,
-          async () => {
-            const state = (await operatePage(
-              {
-                ...call,
-                op: 'element.query',
-                query: { type: 'inspect' },
-              },
-              active,
-            )) as ElementState;
-            switch (call.state) {
-              case 'attached':
-                return state.attached;
-              case 'detached':
-                return !state.attached;
-              case 'visible':
-                return state.visible;
-              case 'hidden':
-                return !state.visible;
-              case 'actionable':
-                return state.visible && state.enabled;
-            }
-          },
-          'The element did not reach the requested state.',
-        ),
-      );
-    case 'tab.snapshot':
-    case 'element.query':
-    case 'element.click':
-      return tabs.trackTargets(call.tabId, () =>
-        devtools.pageAction(call.tabId, signal, (active) => operatePage(call, active)),
-      );
-    case 'element.fill':
-    case 'element.press':
-      return devtools.pageAction(call.tabId, signal, (active) => operatePage(call, active));
   }
 }

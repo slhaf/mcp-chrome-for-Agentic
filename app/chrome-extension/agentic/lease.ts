@@ -156,7 +156,7 @@ export class BrowserLease {
         await Promise.allSettled(lease.run?.operations ?? []);
         try {
           await closeCapabilities(lease.devtools);
-          await lease.tabs.finish(explicitRelease, id => lease.devtools.removeTab(id));
+          await lease.tabs.finish(explicitRelease, (id) => lease.devtools.removeTab(id));
         } finally {
           await lease.devtools.close();
           this.lease = undefined;

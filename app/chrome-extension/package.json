@@ -1,6 +1,6 @@
 {
   "name": "agentic-browser",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -15,8 +15,11 @@
     "quickjs-emscripten-core": "0.31.0"
   },
   "devDependencies": {
+    "@jitl/quickjs-asmjs-mjs-release-sync": "0.31.0",
     "@types/chrome": "^0.0.318",
     "@types/node": "22.19.2",
+    "esbuild": "0.25.12",
+    "playwright-core": "1.57.0",
     "typescript": "5.9.3",
     "wxt": "^0.20.0"
   }

@@ -1,4 +1,5 @@
 import type { CapabilityCall } from './capabilities';
+import type { PlaywrightCall } from './playwright';
 import type { InputCall } from './input';
 import type { UserTab } from './lease-tabs';
 import type { ConsoleLogOptions } from './console-logs';
@@ -56,35 +57,6 @@ export type ReplResult = {
   isError?: boolean;
 };
 
-export type Target = (
-  | { selector: string }
-  | { ref: string }
-  | { role: string; name?: string }
-  | { text: string }
-  | { label: string }
-) & { index?: number };
-
-export interface PageScope {
-  tabId: number;
-  documentId?: string;
-}
-
-export type LocatorQuery =
-  | {
-      type:
-        | 'count'
-        | 'textContent'
-        | 'innerText'
-        | 'isVisible'
-        | 'isEnabled'
-        | 'inspect'
-        | 'bounds';
-    }
-  | { type: 'getAttribute'; name: string }
-  | { type: 'setChecked'; checked: boolean }
-  | { type: 'selectOption'; values: string[] };
-
-export type LocatorWaitState = 'attached' | 'detached' | 'visible' | 'hidden' | 'actionable';
 export type Rect = { x: number; y: number; width: number; height: number };
 export type ScreenshotOptions = { fullPage?: boolean; clip?: Rect };
 
@@ -95,21 +67,10 @@ export interface JsDialog {
   defaultValue?: string;
 }
 
-export type PageCall = PageScope &
-  (
-    | { op: 'tab.snapshot' }
-    | { op: 'page.evaluate'; expression: string }
-    | { op: 'element.click'; target: Target }
-    | { op: 'element.fill' | 'element.press'; target: Target; value: string }
-    | { op: 'element.query'; target: Target; query: LocatorQuery }
-    | { op: 'element.wait'; target: Target; state: LocatorWaitState; timeoutMs: number }
-    | { op: 'element.screenshot'; target: Target }
-  );
-
 export type BrowserCall =
   | InputCall
+  | PlaywrightCall
   | CapabilityCall
-  | PageCall
   | { op: 'tabs.list' | 'tabs.selected' | 'user.openTabs' }
   | { op: 'user.claimTab'; tab: string | UserTab }
   | { op: 'session.name'; name: string }
@@ -120,7 +81,7 @@ export type BrowserCall =
       contentType: 'text' | 'html' | 'domSnapshot';
       timeoutMs: number;
     }
-  | { op: 'tabs.new'; url?: string }
+  | { op: 'tabs.new' }
   | {
       op:
         | 'tab.get'
@@ -130,20 +91,14 @@ export type BrowserCall =
         | 'tab.reload'
         | 'tab.back'
         | 'tab.forward'
-        | 'tab.getJsDialog'
-        | 'frames.list';
+        | 'tab.getJsDialog';
       tabId: number;
     }
   | { op: 'tab.goto'; tabId: number; url: string }
-  | { op: 'tab.waitForURL'; tabId: number; url: string; timeoutMs: number }
-  | { op: 'tab.waitForLoadState'; tabId: number; timeoutMs: number }
   | { op: 'tab.waitForJsDialog'; tabId: number; timeoutMs: number }
   | { op: 'tab.handleJsDialog'; tabId: number; id: string; accept: boolean; text?: string }
   | { op: 'tab.dev.logs'; tabId: number; options: ConsoleLogOptions }
-  | { op: 'frames.get'; tabId: number; documentId: string }
-  | { op: 'tab.screenshot'; tabId: number; options?: ScreenshotOptions }
-  | { op: 'tab.clickAt'; tabId: number; x: number; y: number }
-  | { op: 'tab.scrollAt'; tabId: number; x: number; y: number; deltaX: number; deltaY: number };
+  | { op: 'tab.screenshot'; tabId: number; options?: ScreenshotOptions };
 
 export type OffscreenRequest = { to: 'agentic-offscreen'; leaseId: string } & (
   | { type: 'eval'; browserId: string; runId: string; code: string; timeoutMs: number }

@@ -45,7 +45,6 @@ export class DebuggerTab {
   private readonly dialogListeners = new Set<(dialog: JsDialog) => void>();
   private readonly contexts = new Map<string, Map<string, ExecutionContext>>();
   private readonly pendingChildren = new Set<Promise<void>>();
-  private childSessionsUnavailable = false;
   private readonly runtime: Promise<void>;
   private readonly logs = new ConsoleLogBuffer();
   private readonly axTargets = new Set<string>();
@@ -141,7 +140,6 @@ export class DebuggerTab {
       );
     } catch {
       signal.throwIfAborted();
-      this.childSessionsUnavailable = true;
     }
   }
 
@@ -218,7 +216,7 @@ export class DebuggerTab {
       const childTarget = { tabId: this.target.tabId, sessionId };
       this.frameTargets.set(sessionId, childTarget);
       const task = this.enableRuntime(childTarget)
-        .catch(() => { this.childSessionsUnavailable = true; })
+        .catch(() => {})
         .finally(() => this.pendingChildren.delete(task));
       this.pendingChildren.add(task);
     } else {
@@ -304,55 +302,6 @@ export class DebuggerTab {
     } finally {
       if (this.handlingDialog === id) this.handlingDialog = undefined;
     }
-  }
-
-  async documentContext(marker: string, signal: AbortSignal) {
-    await waitForSignal(this.runtime, signal);
-    const expression = `globalThis[${JSON.stringify(marker)}] === true`;
-    const sightings = new Set<string>();
-    const deadline = performance.now() + 1500;
-    do {
-      while (this.pendingChildren.size)
-        await waitForSignal(Promise.all([...this.pendingChildren]), signal);
-      for (const [sessionId, store] of this.contexts) {
-        const target = sessionId ? { ...this.target, sessionId } : this.target;
-        const values = [...store.values()];
-        for (const isolated of values) {
-          const frameId = isolated.auxData?.frameId;
-          if (
-            !isolated.uniqueId ||
-            !frameId ||
-            isolated.auxData?.isDefault !== false ||
-            sightings.has(isolated.uniqueId)
-          )
-            continue;
-          const main = values.find(
-            (context) => context.auxData?.isDefault === true && context.auxData.frameId === frameId,
-          );
-          if (!main?.uniqueId) continue;
-          sightings.add(isolated.uniqueId);
-          const result = await send<{ result?: { value?: unknown } }>(
-            target,
-            'Runtime.evaluate',
-            {
-              expression,
-              uniqueContextId: isolated.uniqueId,
-              returnByValue: true,
-            },
-            signal,
-          );
-          if (result.result?.value === true) return { target, contextId: main.uniqueId };
-        }
-      }
-      if (performance.now() < deadline)
-        await waitForSignal(new Promise<void>((resolve) => setTimeout(resolve, 60)), signal);
-    } while (performance.now() < deadline);
-    throw new BrowserError(
-      'browser_page_error',
-      this.childSessionsUnavailable
-        ? 'The frame execution context is unavailable. Cross-site evaluation requires Chrome 125 or later.'
-        : 'The selected document changed before evaluation could start.',
-    );
   }
 
   mainContext(target: Target, frameId: string): string | undefined {
@@ -490,77 +439,6 @@ export class BrowserDevTools {
   }
 }
 
-async function markDocument(tabId: number, documentId: string, marker: string): Promise<void> {
-  await chrome.scripting.executeScript({
-    target: { tabId, documentIds: [documentId] },
-    world: 'ISOLATED',
-    injectImmediately: true,
-    args: [marker],
-    func: (key: string) => {
-      Object.defineProperty(globalThis, key, { value: true, configurable: true });
-    },
-  });
-}
-
-async function unmarkDocument(tabId: number, documentId: string, marker: string): Promise<void> {
-  await chrome.scripting
-    .executeScript({
-      target: { tabId, documentIds: [documentId] },
-      world: 'ISOLATED',
-      injectImmediately: true,
-      args: [marker],
-      func: (key: string) => {
-        Reflect.deleteProperty(globalThis, key);
-      },
-    })
-    .catch(() => {});
-}
-
-export async function evaluateDocument(
-  tab: DebuggerTab,
-  documentId: string,
-  expression: string,
-  signal: AbortSignal,
-): Promise<unknown> {
-  signal.throwIfAborted();
-  const { tabId } = tab.target;
-  const marker = `__agentic_document_${crypto.randomUUID().replaceAll('-', '')}`;
-  try {
-    await waitForSignal(markDocument(tabId, documentId, marker), signal);
-    const { target, contextId } = await tab.documentContext(marker, signal);
-    const result = await send<{
-      result?: { type: string; value?: unknown };
-      exceptionDetails?: { text?: string; exception?: { description?: string } };
-    }>(
-      target,
-      'Runtime.evaluate',
-      {
-        expression,
-        uniqueContextId: contextId,
-        returnByValue: true,
-        awaitPromise: true,
-        timeout: 30_000,
-      },
-      signal,
-    );
-    if (result.exceptionDetails) {
-      throw new BrowserError(
-        'browser_page_error',
-        result.exceptionDetails.exception?.description ??
-          result.exceptionDetails.text ??
-          'Page evaluation failed.',
-      );
-    }
-    if (result.result?.type === 'undefined') return null;
-    if (!result.result || !('value' in result.result)) {
-      throw new BrowserError('browser_page_error', 'Page evaluation must return a JSON value.');
-    }
-    return result.result.value;
-  } finally {
-    await waitForSignal(unmarkDocument(tabId, documentId, marker), signal).catch(() => {});
-  }
-}
-
 export async function captureTab(
   root: Target,
   options: ScreenshotOptions | undefined,
@@ -595,39 +473,4 @@ export async function captureTab(
     );
   }
   return { mimeType: `image/${format}`, data: result.data };
-}
-
-export async function clickAt(root: Target, x: number, y: number): Promise<null> {
-  await chrome.debugger.sendCommand(root, 'Input.dispatchMouseEvent', {
-    type: 'mousePressed',
-    x,
-    y,
-    button: 'left',
-    clickCount: 1,
-  });
-  await chrome.debugger.sendCommand(root, 'Input.dispatchMouseEvent', {
-    type: 'mouseReleased',
-    x,
-    y,
-    button: 'left',
-    clickCount: 1,
-  });
-  return null;
-}
-
-export async function scrollAt(
-  root: Target,
-  x: number,
-  y: number,
-  deltaX: number,
-  deltaY: number,
-  signal: AbortSignal,
-): Promise<null> {
-  await send(
-    root,
-    'Input.dispatchMouseEvent',
-    { type: 'mouseWheel', x, y, deltaX, deltaY },
-    signal,
-  );
-  return null;
 }

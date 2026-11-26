@@ -16,6 +16,7 @@ import {
 import sdk from '../../agentic/sdk/browser.js?raw';
 import inputSdk from '../../agentic/sdk/input.js?raw';
 import capabilitiesSdk from '../../agentic/sdk/capabilities.js?raw';
+import playwrightSdk from '../../agentic/sdk/playwright.js?raw';
 
 // QuickJS global async scripts support top-level await and retain global lexical bindings.
 const JS_EVAL_FLAG_ASYNC = 1 << 7;
@@ -109,7 +110,9 @@ async function initialize() {
   });
   const factory = context.unwrapResult(context.evalCode(sdk));
   const browserId = context.newString(self.name);
-  const modules = [inputSdk, capabilitiesSdk].map(source => context.unwrapResult(context.evalCode(source)));
+  const modules = [inputSdk, capabilitiesSdk, playwrightSdk].map((source) =>
+    context.unwrapResult(context.evalCode(source)),
+  );
   const controller = context.unwrapResult(
     context.callFunction(
       factory,

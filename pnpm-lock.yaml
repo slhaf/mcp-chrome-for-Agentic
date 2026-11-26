@@ -33,12 +33,21 @@ importers:
         specifier: 0.31.0
         version: 0.31.0
     devDependencies:
+      '@jitl/quickjs-asmjs-mjs-release-sync':
+        specifier: 0.31.0
+        version: 0.31.0
       '@types/chrome':
         specifier: ^0.0.318
         version: 0.0.318
       '@types/node':
         specifier: 22.19.2
         version: 22.19.2
+      esbuild:
+        specifier: 0.25.12
+        version: 0.25.12
+      playwright-core:
+        specifier: 1.57.0
+        version: 1.57.0
       typescript:
         specifier: 5.9.3
         version: 5.9.3
@@ -545,9 +554,14 @@ packages:
       '@isaacs/balanced-match': 4.0.1
     dev: true
 
+  /@jitl/quickjs-asmjs-mjs-release-sync@0.31.0:
+    resolution: {integrity: sha512-kl3Nf0fm6oYEEWfzovBm4qSNULoZ738JDSowafB0BPw+Kbn34Z2nZX2ewwUE4DmeQL0ZPqYFBQAD1Q42aXC37Q==}
+    dependencies:
+      '@jitl/quickjs-ffi-types': 0.31.0
+    dev: true
+
   /@jitl/quickjs-ffi-types@0.31.0:
     resolution: {integrity: sha512-1yrgvXlmXH2oNj3eFTrkwacGJbmM0crwipA3ohCrjv52gBeDaD7PsTvFYinlAnqU8iPME3LGP437yk05a2oejw==}
-    dev: false
 
   /@jitl/quickjs-singlefile-browser-release-sync@0.31.0:
     resolution: {integrity: sha512-JctBiLmRpxEp83gJWhDcBuFqm5X7T683OLmncN9g0chAHkC8+y5cJmgknaAk5Rb/ANDR3pXMMnGdnGXDdysfBQ==}
@@ -2582,6 +2596,12 @@ packages:
       confbox: 0.2.2
       exsolve: 1.0.8
       pathe: 2.0.3
+    dev: true
+
+  /playwright-core@1.57.0:
+    resolution: {integrity: sha512-agTcKlMw/mjBWOnD6kFZttAAGHgi/Nw0CZ2o6JqWSbMlI219lAFLZZCyqByTsvVAJq5XA5H8cA6PrvBRpBWEuQ==}
+    engines: {node: '>=18'}
+    hasBin: true
     dev: true
 
   /postcss@8.5.6:
