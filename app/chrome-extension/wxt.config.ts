@@ -12,6 +12,7 @@ export default defineConfig({
       'offscreen',
       'scripting',
       'storage',
+      'tabGroups',
       'tabs',
       'webNavigation',
     ],

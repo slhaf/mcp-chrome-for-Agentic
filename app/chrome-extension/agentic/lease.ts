@@ -1,3 +1,4 @@
+import { closeCapabilities } from './capabilities';
 import { runBrowserCall } from './browser-ops';
 import { LeaseTabs } from './lease-tabs';
 import { BrowserDevTools } from './devtools';
@@ -154,6 +155,7 @@ export class BrowserLease {
       } finally {
         await Promise.allSettled(lease.run?.operations ?? []);
         try {
+          await closeCapabilities(lease.devtools);
           await lease.devtools.close();
           await lease.tabs.finish(explicitRelease);
         } finally {

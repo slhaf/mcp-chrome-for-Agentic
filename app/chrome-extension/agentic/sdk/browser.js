@@ -1,4 +1,4 @@
-(send, emit, fromBase64, outputBytes, browserId, makeInput) => {
+(send, emit, fromBase64, outputBytes, browserId, makeInput, makeCapabilities) => {
   const calls = new Map();
   const stringify = JSON.stringify;
   const parse = JSON.parse;
@@ -186,12 +186,14 @@
           emit('text', output, structured ?? '');
   }
 
+  const capabilities = makeCapabilities(rpc);
   const inputApi = makeInput(rpc, emitImage, write, decodeImage);
 
   function tab(id) {
     return Object.freeze({
       id: String(id),
       ...inputApi(id),
+      capabilities: capabilities.tab(id),
       ...documentApi(id),
       async goto(url) {
         await rpc({ op: 'tab.goto', tabId: id, url: text(url, 'URL') });
@@ -297,6 +299,7 @@
     browser: {
       value: Object.freeze({
         browserId,
+        capabilities: capabilities.browser,
         tabs,
         async nameSession(name) {
           await rpc({ op: 'session.name', name: text(name, 'Session name') });

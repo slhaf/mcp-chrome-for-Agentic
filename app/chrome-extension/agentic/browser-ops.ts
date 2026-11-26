@@ -1,4 +1,5 @@
 import { captureTab, clickAt, evaluateDocument, scrollAt, type BrowserDevTools } from './devtools';
+import { applyPendingViewport, runCapability } from './capabilities';
 import { runInput } from './input';
 import type { LeaseTabs } from './lease-tabs';
 import {
@@ -265,8 +266,10 @@ export async function runBrowserCall(
   signal: AbortSignal,
   tabs: LeaseTabs,
 ): Promise<unknown> {
-  if ('tabId' in call) tabs.require(call.tabId);
+  if ('tabId' in call && call.tabId !== undefined) tabs.require(call.tabId);
   switch (call.op) {
+    case 'capability':
+      return runCapability(call, devtools, signal, tabs);
     case 'input':
       if (['click', 'press', 'secondary'].includes(call.action))
         return tabs.trackTargets(call.tabId, () => runInput(call, devtools, signal));
@@ -277,8 +280,11 @@ export async function runBrowserCall(
       return (await tabs.selected()) ?? null;
     case 'user.openTabs':
       return tabs.openTabs();
-    case 'user.claimTab':
-      return tabs.claim(call.tab);
+    case 'user.claimTab': {
+      const id = await tabs.claim(call.tab);
+      await applyPendingViewport(devtools, id, signal);
+      return id;
+    }
     case 'tab.mark':
       tabs.mark(call.tabId, call.mark);
       return null;
@@ -289,6 +295,7 @@ export async function runBrowserCall(
       if (tab.id === undefined)
         throw new BrowserError('browser_runtime_error', 'Chrome did not return the new tab ID.');
       tabs.registerCreated(tab.id);
+      await applyPendingViewport(devtools, tab.id, signal);
       if (call.url !== undefined) await goto(devtools, tab.id, call.url, signal);
       return tab.id;
     }
